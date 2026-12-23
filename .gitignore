@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+
+# local artifacts / data
+.tools/
+outputs/
+scans/
+work/
+*.ipa
+build/
+DerivedData/
+
+# OS
+.DS_Store
+Thumbs.db
