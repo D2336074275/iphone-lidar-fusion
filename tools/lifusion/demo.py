@@ -385,6 +385,117 @@ def render_board_photos(
     return {"photos_added": len(out_photos), "total_photos": len(photos)}
 
 
+def render_textured_photos(
+    scan_dir: str | Path,
+    *,
+    arkit_scale: float = 0.965,
+    n_photos: int = 12,
+    width: int = 1280,
+    height: int = 960,
+    fx: float = 1150.0,
+    fy: float = 1150.0,
+    seed: int = 21,
+    az_span_deg: float = 100.0,
+) -> Dict[str, Any]:
+    """Append synthetic multi-view scene photos for the photogrammetry branch.
+
+    Each photo is rendered by ray casting the textured demo scene (world-fixed
+    2.5 cm colour cells + nested 4x4 sub-cell dark dots, so SIFT finds stable
+    corners) from a jittered ARKit-scaled camera pose.  The azimuth span is kept
+    small (~100 deg) so consecutive photos overlap heavily, like a real sweep.
+    Returns the indices of the scene photos (use them as ``photo_ids`` so the
+    ArUco calibration photos are not fed to COLMAP).
+    """
+    import cv2
+    import open3d as o3d
+
+    rng = np.random.default_rng(seed)
+    scan_path = Path(scan_dir)
+    manifest = json.loads((scan_path / "manifest.json").read_text(encoding="utf-8"))
+    photos: List[Dict[str, Any]] = []
+    photos_file = scan_path / "photos.jsonl"
+    if photos_file.exists():
+        for line in photos_file.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                photos.append(json.loads(line))
+    start_idx = max((int(p.get("index", -1)) for p in photos), default=-1) + 1
+
+    full, _, _ = _build_scene()
+    arkit_full = o3d.geometry.TriangleMesh(
+        o3d.utility.Vector3dVector(np.asarray(full.vertices) / arkit_scale), full.triangles
+    )
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(arkit_full))
+
+    cx, cy = width / 2.0, height / 2.0
+    us, vs = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
+    dirs_cam = np.stack([(us - cx) / fx, (vs - cy) / fy, np.ones_like(us)], axis=-1).astype(np.float32)
+    rays_cam = dirs_cam.reshape(-1, 3)
+    palette = np.array(
+        [[230, 60, 50], [50, 200, 80], [60, 80, 230], [240, 220, 50], [200, 70, 210], [70, 220, 220],
+         [250, 140, 40], [120, 90, 60], [240, 240, 240], [30, 30, 40]], dtype=np.float32)
+    cell = 0.025
+    light = np.array([0.25, -0.45, 0.86], dtype=np.float32)
+    light /= np.linalg.norm(light)
+    scene_ids: List[int] = []
+    for k in range(n_photos):
+        az = math.radians(-az_span_deg / 2.0 + az_span_deg * k / max(1, n_photos - 1))
+        radius = 0.76 + 0.03 * math.sin(k * 1.3)
+        elev = math.radians(32.0 + 4.0 * math.sin(k * 0.7))
+        target = np.array([0.0, 0.0, 0.09])
+        pos = target + np.array(
+            [radius * math.cos(az) * math.cos(elev), radius * math.sin(az) * math.cos(elev), radius * math.sin(elev)]
+        )
+        T_cv = _jitter(_look_at_cv(pos / arkit_scale, target / arkit_scale), rng, pos_sigma=0.0005, rot_deg=0.1)
+        R = T_cv[:3, :3]
+        t = T_cv[:3, 3]
+        rw = (R @ rays_cam.T).T.astype(np.float32)
+        rays = np.concatenate([np.tile(t.astype(np.float32), (len(rw), 1)), rw], axis=1)
+        ans = scene.cast_rays(o3d.core.Tensor(rays, dtype=o3d.core.Dtype.Float32))
+        th = ans["t_hit"].numpy()
+        normals = ans["primitive_normals"].numpy()
+        valid = np.isfinite(th) & (th > 0.05) & (th < 3.0)
+        hit = np.where(valid[:, None], t[None, :] + th[:, None] * rw, 0.0)
+        P = hit * arkit_scale  # ARKit units -> true metres
+        idx = np.floor(P / cell).astype(np.int64)
+        h = (idx[:, 0] * 73856093) ^ (idx[:, 1] * 19349663) ^ (idx[:, 2] * 83492791)
+        h = (h ^ (h >> 13)) * 1274126177
+        h = h ^ (h >> 16)
+        base = palette[np.abs(h) % len(palette)]
+        sub = np.floor(P / (cell / 4.0)).astype(np.int64)
+        h2 = (sub[:, 0] * 92837111) ^ (sub[:, 1] * 689287499) ^ (sub[:, 2] * 283923481)
+        h2 = (h2 ^ (h2 >> 15)) * 2246822519
+        h2 = h2 ^ (h2 >> 13)
+        base = base * np.where((np.abs(h2) % 5) < 2, 0.25, 1.0)[:, None]
+        shade = np.clip(0.45 + 0.55 * (normals @ light), 0.0, 1.0)
+        rgb = np.clip(base * (0.55 + 0.45 * shade[:, None]), 0, 255).astype(np.uint8).reshape(height, width, 3)
+        rgb[~valid.reshape(height, width)] = (40, 40, 44)
+        rgb = np.clip(rgb.astype(np.float32) + rng.normal(0, 2.5, rgb.shape), 0, 255).astype(np.uint8)
+        idx_photo = start_idx + k
+        rel = f"photos/{idx_photo:06d}.jpg"
+        cv2.imwrite(str(scan_path / rel), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 94])
+        rec = {
+            "index": idx_photo,
+            "timestamp": round(300.0 + 0.5 * k, 3),
+            "image": rel,
+            "kind": "textured_scene",
+            "imageWidth": width,
+            "imageHeight": height,
+            "intrinsics": [fx, fy, cx, cy],
+            "transform": [float(v) for v in np.asarray(_to_arkit_gl(T_cv)).reshape(-1, order="F")],
+            "trackingState": "normal",
+            "cameraImageWidth": width,
+            "cameraImageHeight": height,
+        }
+        photos.append(rec)
+        scene_ids.append(idx_photo)
+
+    photos_file.write_text("\n".join(json.dumps(p, ensure_ascii=False) for p in photos) + "\n", encoding="utf-8")
+    manifest["photoCount"] = len(photos)
+    (scan_path / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"photos_added": len(scene_ids), "photo_ids": scene_ids, "total_photos": len(photos)}
+
+
 def evaluate_mesh_accuracy(report: Dict[str, Any], out_dir: Path, gt_scene: Any, gt: Dict[str, Any]) -> Dict[str, Any]:
     """Compare reconstructed vertices near the object against the true surface."""
     import open3d as o3d
@@ -421,6 +532,7 @@ def run_demo(
     out_dir: str | Path, *,
     voxel_size: float = 0.005, n_frames: int = 18, noise_mm: float = 1.5,
     arkit_scale: float = 0.965, board_photos: int = 6, calibrate: bool = True,
+    with_photogrammetry: bool = False, scene_photos: int = 12,
     log: Callable[[str], None] = print,
 ) -> Dict[str, Any]:
     from .reconstruct import reconstruct
@@ -434,16 +546,26 @@ def run_demo(
         log(f"[demo] rendering {board_photos} synthetic calibration-board photos …")
         res = render_board_photos(scan_dir, arkit_scale=arkit_scale, n_photos=board_photos)
         log(f"[demo] board photos: {res['photos_added']}")
+    photo_ids: Optional[List[int]] = None
+    if with_photogrammetry:
+        log(f"[demo] rendering {scene_photos} synthetic textured scene photos (for photogrammetry) …")
+        pres = render_textured_photos(scan_dir, arkit_scale=arkit_scale, n_photos=scene_photos)
+        photo_ids = pres["photo_ids"]
+        log(f"[demo] textured scene photos: {pres['photos_added']} (indices {photo_ids[0]}..{photo_ids[-1]})")
     rec_out = out / "reconstruction"
     report = reconstruct(
         scan_dir, rec_out, voxel_size=voxel_size, calibrate=calibrate and board_photos > 0,
         board_center_mm=DEFAULT_CENTER_DISTANCE_MM, board_marker_mm=DEFAULT_MARKER_SIZE_MM,
-        photogrammetry=False, log=log,
+        photogrammetry=with_photogrammetry, photo_ids=photo_ids, log=log,
     )
     gt_eval = dict(info["gt"])
     gt_eval["obj_mesh"] = info["obj_mesh"]
     acc = evaluate_mesh_accuracy(report, rec_out, info["gt_scene"], gt_eval)
-    demo_report = {"demo": info["gt"], "calibration": report.get("calibration"), "lidar": report.get("lidar"), "accuracy": acc}
+    ph = report.get("photogrammetry") or {}
+    demo_report = {
+        "demo": info["gt"], "calibration": report.get("calibration"), "lidar": report.get("lidar"), "accuracy": acc,
+        "photogrammetry": {k: ph.get(k) for k in ("ok", "photos_requested", "registered_images", "registered_fraction", "points3d", "mean_reprojection_error_px", "alignment", "scaled_ply") if k in ph},
+    }
     (out / "demo_report.json").write_text(json.dumps(demo_report, ensure_ascii=False, indent=2), encoding="utf-8")
     log(
         "[demo] accuracy: mean {:.2f} mm, RMS {:.2f} mm, P95 {:.2f} mm (scale {} → {:.4f})".format(

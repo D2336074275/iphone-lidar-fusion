@@ -170,6 +170,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
         args.out, voxel_size=args.voxel_mm / 1000.0, n_frames=args.frames,
         noise_mm=args.noise_mm, arkit_scale=args.arkit_scale,
         board_photos=args.board_photos, calibrate=not args.no_calibrate,
+        with_photogrammetry=args.photogrammetry,
         log=lambda s: print(s, flush=True),
     )
     acc = rep["accuracy"]
@@ -177,6 +178,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
     print(f"模拟 ARKit 尺度: 1 ARKit单位 = {rep['demo']['arkit_scale']} 真实米")
     print(f"标定方式: {rep['calibration'].get('method')} → 估计尺度 {rep['calibration'].get('scale')}")
     print(f"顶点误差(对真值表面): mean={acc.get('mean_error_mm', float('nan')):.2f} mm, RMS={acc.get('rms_error_mm', float('nan')):.2f} mm, P95={acc.get('p95_error_mm', float('nan')):.2f} mm")
+    ph = rep.get("photogrammetry") or {}
+    if args.photogrammetry:
+        al = ph.get("alignment") or {}
+        print(f"摄影测量: ok={ph.get('ok')} 注册 {ph.get('registered_images')}/{ph.get('photos_requested')} 张, {ph.get('points3d')} 点, 对齐 RMS {float(al.get('rms_m') or 0) * 1000:.2f} mm")
     print(f"输出: {Path(args.out).resolve()}  (demo_report.json / reconstruction/)")
     return 0
 
@@ -250,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--arkit-scale", type=float, default=0.965)
     dm.add_argument("--board-photos", type=int, default=6)
     dm.add_argument("--no-calibrate", action="store_true")
+    dm.add_argument("--photogrammetry", action="store_true", help="额外渲染多视角纹理照片并跑 pycolmap 摄影测量（较慢，约 40 秒）")
     dm.set_defaults(func=cmd_demo)
     return p
 

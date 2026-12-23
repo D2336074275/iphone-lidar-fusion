@@ -52,6 +52,7 @@ def reconstruct(
     calib_stride: int = 1,
     scale_override: Optional[float] = None,
     photogrammetry: bool = True,
+    photo_ids: Optional[List[int]] = None,
     photo_stride: int = 1,
     max_photos: int = 0,
     matcher: str = "auto",
@@ -167,7 +168,7 @@ def reconstruct(
             log("[photo] high-resolution photogrammetry (pycolmap, CPU) …")
             try:
                 meta = run_colmap_sparse(
-                    scan, out, max_photos=max_photos, stride=photo_stride, matcher=matcher,
+                    scan, out, max_photos=max_photos, stride=photo_stride, photo_ids=photo_ids, matcher=matcher,
                     max_image_size=sift_max_size, sift_max_features=sift_max_features, log=log,
                 )
             except Exception as exc:  # noqa: BLE001

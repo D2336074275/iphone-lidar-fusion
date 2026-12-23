@@ -1,40 +1,128 @@
 # LiDAR Fusion — iPhone 激光雷达高精度建模
 
-iPhone（LiDAR 机型）经数据线连接电脑，用自带激光雷达扫描建模的一套工具：
+把 iPhone（LiDAR 机型）用**数据线连到 Windows 电脑**，用自研 iOS App 采集激光雷达深度、12MP 照片和相机位姿，再在电脑上融合成高精度三维模型的整套工具。
 
-- **iOS 采集 App（Swift + ARKit）**：采集 LiDAR 深度/置信度、12MP 高分辨率照片、逐帧相机位姿与内参，保存到 App 的 Documents/Scans/<id>/，可通过数据线（AFC）或“文件”App 导出。
-- **Windows 端 USB 工具 `lifusion`**：经数据线发现 iPhone、拉取扫描数据、校验完整性。
-- **Windows 端重建管线**：LiDAR 多帧 TSDF 融合 + COLMAP 摄影测量细节 + 标定板尺度约束，输出 OBJ/PLY/STL 与精度报告。
+- **iOS 采集 App**（Swift + ARKit，iOS 17+）：LiDAR 深度 + 置信度 + 逐帧相机内参/位姿 + 约每 1.25 秒一张 12MP 高清照片；数据存在 App 的 `Documents/Scans/<id>/`，可从“文件”App 或数据线导出。
+- **电脑端 `lifusion`**（Windows / Python）：USB 拉取扫描 → 完整性校验 → ArUco 标定板求尺度修正 → Open3D TSDF 多帧融合 → pycolmap 高清照片摄影测量并与 ARKit 对齐 → 导出 OBJ / PLY / GLB / STL + 精度报告。
+- 精度优先的设计：LiDAR 提供稠密几何与米制框架，高清照片做 SfM 精化/细节，打印标定板消除 ARKit 的尺度漂移。
 
-## 为什么这么设计
+> **当前状态（2026-12-24）**
+> - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
+> - iOS 源码已完成并推送 GitHub；GitHub Actions（macOS）构建未签名 IPA **正在排队**（run 51389641304）。
+> - **还没有在真 iPhone 上实测过**：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
 
-iPhone 的 LiDAR 只能被 iOS 原生 App 通过 ARKit 读取，电脑端程序无法直接访问。iPhone LiDAR 单独使用精度约 1 cm，想更准需要：激光雷达提供米制尺度与稠密几何 + 高分辨率照片提供细节，两者在电脑端离线融合，并用已知长度的标定板精确标定尺度。
+## 合成自测结果（可复现）
+
+`python tools/lifusion_cli.py -v demo --out demo_out --photogrammetry`（18 帧 256×192 深度、1.5 mm 噪声、模拟 ARKit 尺度漂移 0.965、6 张标定板照片 + 12 张纹理场景照片）：
+
+| 项目 | 结果 |
+|---|---|
+| 尺度标定（ArUco 三角化，6 张照片） | 估计 **0.964960**（真值 0.965），重投影 RMS 0.342 px |
+| LiDAR TSDF（5 mm 体素） | 95312 顶点 / 187479 三角面 / 1.5136 m² |
+| 网格顶点误差（对真值物体表面） | **mean 1.23 mm，RMS 1.47 mm，P95 2.49 mm** |
+| 摄影测量（pycolmap CPU） | **12/12** 张注册，6352 个 3D 点，平均重投影 0.618 px |
+| COLMAP → ARKit 对齐 | 12 对全部内点，RMS **0.81 mm** |
+
+**这是合成数据的管线自测**，模拟不了真实 ARKit 的位姿漂移、运动模糊和反光材质；它的意义是证明文件格式、相机约定、标定、融合、SfM 全链路正确。
+
+## 原理
+
+1. **采集**：ARKit `sceneDepth`（Float32，米）256×192 深度 + `confidenceMap`，每帧保存 4×4 camera-to-world 位姿（列主序，ARKit/OpenGL 相机系：+X 右、+Y 上、朝 −Z）和对应图像内参 `[fx, fy, cx, cy]`；同时抓 `captureHighResolutionFrame` 的 12MP JPEG（≥1.25 秒一张，含当帧位姿和内参）。
+2. **尺度标定**：iPhone LiDAR/ARKit 的绝对尺度会漂（典型 1–3%）。打印 A4 标定板（两个 ArUco 码，默认码边 45 mm、中心距 144 mm），扫描时放物体旁，从不同角度拍到完整两个码；电脑端检测角点 → 多视图三角化 → 比较 ARKit 单位下的中心距与真实毫米数 → `真实米 = 系数 × ARKit 单位`。可传打印后实测值 `--board-center-mm` / `--board-marker-mm`。
+3. **LiDAR TSDF 融合**：所有 `trackingState=normal` 的帧用 Open3D `ScalableTSDFVolume` 融合（默认 5 mm 体素、20 mm 截断），提取网格并输出 PLY/OBJ/GLB/STL。
+4. **摄影测量**：从高清照片中挑与 12MP 对齐的视图，pycolmap 做 SIFT 特征 → 匹配 → 增量 SfM（CPU）；用 Umeyama 把 COLMAP 坐标系对齐到 ARKit 世界系。输出对齐后的稀疏点云 `photo_sparse.ply` 和各照片位姿 `photogrammetry.json`。
+   - 目前**主模型仍是 LiDAR TSDF 网格**；摄影测量分支输出的是对齐后的稀疏点云/位姿，尚未做稠密 MVS 或照片纹理贴图。
+
+## iOS 构建与安装
+
+**方式 A：GitHub Actions 未签名 IPA + Windows 自签（推荐，无需 Mac）**
+
+1. 打开 <https://github.com/D2336074275/iphone-lidar-fusion/actions>，等 `iOS Build` 跑完，下载 artifact `LiDARFusion-unsigned-ipa`，解压得 `LiDARFusion-unsigned.ipa`。
+2. Windows 安装 [Sideloadly](https://sideloadly.io/)；iPhone 用数据线连电脑，解锁并点「信任此电脑」。
+3. iPhone 打开 **设置 → 隐私与安全性 → 开发者模式**（iOS 16+，需重启确认）。
+4. Sideloadly 拖入 IPA，填自己的 Apple ID（免费账号即可），开始安装；首次需在 iPhone **设置 → 通用 → VPN 与设备管理** 里信任该开发者描述文件。
+5. 免费 Apple ID 签名 **7 天过期**，过期后重签即可（重签覆盖 App，但 App 内 Documents 的扫描数据保留；保险起见先导出）。
+
+**方式 B：自己用 Mac/Xcode 构建**：`cd ios && xcodegen generate`，用 Xcode 打开 `LiDARFusion.xcodeproj`，在 Signing 里选自己的 Team，连真机运行（免费账号同样 7 天）。
+
+- 要求：iOS 17+，带 LiDAR 的机型（iPhone 12 Pro 及之后的 Pro/Pro Max，或相应 iPad Pro）；你的 iPhone 13 Pro Max（iOS 18.5）符合。
+- Bundle ID：`com.dafeiyu.lidarfusion`（改了的话 `pull --bundle-id <新id>`）。
+- 已开启 `UIFileSharingEnabled`：也可以直接在 iPhone「文件」App → 我的 iPhone → LiDAR Fusion 里看到 `Scans/` 并隔空投送/拷贝。
+
+## 使用流程
+
+**① 打印标定板**
+
+`sample_board/calibration_board_A4.pdf` 已生成（A4、300 dpi）。打印时务必选「**实际大小 / 100%**」，不要选「适应页面」。打印后用尺子量两码中心距与码边长；不是标称值就以实测为准。需要重新生成：`python tools/lifusion_cli.py board --out calibration_board_A4`。
+
+**② iPhone 扫描**
+
+1. 把物体和标定板放在同一平面/区域，光线均匀、画面有纹理（纯白/纯黑/镜面/透明物体效果差，可垫有纹理的桌布）。
+2. 打开 App → 开始扫描：围绕主体 **慢速** 环绕一圈以上，距离 30–80 cm，保持主体和标定板一直在画面里；每 1.25 秒自动拍一张 12MP 照片（也可手动拍）。至少从 3 个不同角度（侧/俯/仰）把整张标定板拍清楚（两个码都要完整入画）。
+3. 结束扫描，App 自动保存并列出所有扫描。
+
+**③ 数据线导出（Windows）**
+
+```powershell
+pip install -e ".[usb]"           # 安装 USB 依赖 pymobiledevice3（只需一次）
+python tools/lifusion_cli.py devices
+python tools/lifusion_cli.py pull --dest pulled
+# 全部扫描落在 pulled\Scans\<scanId>\，命令会打印每个扫描的路径并自动校验
+```
+
+拉取期间解锁手机；若未检测到设备，检查数据线、点「信任此电脑」、确认已装 Apple Mobile Device Service（iTunes / Apple Devices 附带）。
+
+**④ 重建**
+
+```powershell
+python tools/lifusion_cli.py -v reconstruct pulled\Scans\<scanId> --out outputs\<name> `
+  --calibrate --board-center-mm 144 --board-marker-mm 45
+```
+
+- 默认做 pycolmap 摄影测量（CPU，几分钟到十几分钟，视照片数量）；只要 LiDAR 网格加 `--no-photogrammetry`。
+- `--voxel-size 0.003` 可更细（5 mm → 3 mm，内存/时间显著增加）；`--min-conf 1` 只融合中/高置信度。
+- 标定板实测值不是 144/45 mm 就改成实测数字；确定 ARKit 尺度没问题时可用 `--scale-override 1.0`，否则不要用。
+- 输出目录：`lidar_fused.ply`（点云）、`lidar_mesh.ply / .obj / .glb / .stl`、`photo_sparse.ply`（对齐后的照片稀疏点云）、`photogrammetry.json`、`report.json`（标定系数、耗时、计数、警告）。
+- 直接打开查看：Windows「3D 查看器」/ Blender / MeshLab / CloudCompare 可打开 GLB/OBJ/PLY/STL。
+
+## Windows 端安装
+
+- Python 3.10–3.12（已在 3.12.9 上验证）。本机当前已装好依赖，可直接用 `D:\Python312\python.exe`。
+- 依赖：`pip install -e .`（numpy、pillow、opencv-python、**open3d==0.19.0**、pycolmap）；USB 额外 `pip install -e ".[usb]"`。国内可用 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。
+- **Open3D 必须 0.19.0**：0.20.0 的 `ScalableTSDFVolume` 会把已是米的 float 深度再除 1000 导致空网格（[isl-org/Open3D#7592](https://github.com/isl-org/Open3D/issues/7592)）。`pyproject.toml` 已锁版本。
+- pycolmap 用 CPU，不需要单独装 COLMAP 或 CUDA。
+- 测试：`python -m unittest discover -s tests -v`（4 个测试，约 1.2 秒）；`python tools/lifusion_cli.py demo --out demo_out --photogrammetry`（约 60 秒）。
 
 ## 目录
 
 ```
-ios/                     iOS 采集 App（XcodeGen 生成工程，GitHub Actions macOS 构建）
-tools/lifusion/          Windows 端 Python 工具（USB 拉取、重建、标定）
-.github/workflows/       iOS 构建（产出未签名 IPA）
+ios/                       iOS 采集 App（XcodeGen project.yml + Swift 源码）
+tools/lifusion/            Windows 端 Python 包
+  usb.py                   USB 设备发现 / App 检查 / AFC 拉取
+  scan.py                  扫描数据加载、校验、位姿/投影工具
+  calibration.py           ArUco 标定板生成、检测、三角化、尺度估计
+  tsdf.py                  Open3D TSDF 融合与网格导出
+  photogrammetry.py        pycolmap SIFT/匹配/增量映射 + 对齐
+  reconstruct.py           完整重建管线与 report.json
+  demo.py                  合成场景生成、标定板/纹理照片渲染、精度评估
+  cli.py                   命令行入口
+tools/lifusion_cli.py      脚本入口（无需安装即可运行）
+tests/                     unittest（几何、标定、合成端到端）
+sample_board/              可直接打印的 A4 标定板 PDF/PNG
+.github/workflows/ios.yml  macOS 构建 → 未签名 IPA artifact
 ```
 
 ## 数据格式（Scans/<id>/）
 
-- `manifest.json`：设备、时间、帧数、状态等元数据
-- `frames.jsonl`：每行一个深度帧记录（`depth/*.f32` Float32 米，`confidence/*.u8`，`intrinsics=[fx,fy,cx,cy]`，`transform` 列主序 4x4 camera-to-world，ARKit/OpenGL 相机系）
-- `photos.jsonl`：每行一张 12MP 高清照片记录（`photos/*.jpg`）
-- `images/`：与深度帧同帧的普通分辨率 JPEG（用于着色）
+- `manifest.json`：设备、系统、时间、帧数/照片数、深度与图像尺寸、`recordState` 等。
+- `frames.jsonl`：每行一个深度帧：`depth`（`depth/*.f32`，Float32 米，小端，行主序）、`confidence`（`confidence/*.u8`，0/1/2）、`image`（`images/*.jpg`，与深度对齐的 RGB 图像）、`depthWidth/Height`、`imageWidth/Height`、`intrinsics=[fx,fy,cx,cy]`（对应保存的图像像素）、`transform`（列主序 camera-to-world，ARKit/OpenGL 相机系）、`trackingState`、时间戳。
+- `photos.jsonl`：每行一张 12MP 照片：`image`（`photos/*.jpg`）、`intrinsics`、`transform`（同 ARKit 相机系）、`imageWidth/Height`、`kind`、`trackingState`。
+- `sensors.json`（如存在）：相机内参等附加信息。
 
-## 构建与安装（iOS）
+## 已知限制与下一步
 
-1. 推送/触发 GitHub Actions，下载 `LiDARFusion-unsigned-ipa`。
-2. 用 Sideloadly（Windows）使用自己的 Apple ID 签名并安装到 iPhone（免费 Apple ID 有效期 7 天，需在 iPhone 上开启“开发者模式”）；或使用付费开发者证书。
-
-## Windows 端
-
-```powershell
-# 将 tools/lifusion 加入 PYTHONPATH 或 pip install -e tools
-python -m lifusion devices
-python -m lifusion pull
-python -m lifusion reconstruct <scan-dir> --out outputs/<name>
-```
+- **尚未真机验证**。首轮真机重点看：标定系数是否稳定（重复扫描一致性）、TSDF 网格噪声/完整度、照片 SfM 注册率、真实物体尺寸误差。
+- ARKit 位姿漂移与深度噪声是精度上限；慢速环绕、每区域多角度覆盖、避免运动模糊能明显改善。
+- 反光、透明、纯黑、无纹理表面 LiDAR 深度不可靠，需辅助纹理或喷涂显像剂。
+- 照片摄影测量目前只输出稀疏点云+位姿，未做稠密化/纹理映射；后续可加 MVS 稠密、网格贴图、照片点云与 TSDF 网格的 ICP 精配准。
+- 免费 Apple ID 签名 7 天过期是 Apple 限制；长期用请用付费开发者账号（1 年）或每 7 天重签。
