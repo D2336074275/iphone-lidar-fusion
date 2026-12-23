@@ -132,6 +132,16 @@ def cmd_board(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_verify_ipa(args: argparse.Namespace) -> int:
+    from .ipa import format_report, inspect_ipa
+
+    rep = inspect_ipa(args.ipa)
+    print(format_report(rep))
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    return 0 if rep.get("ok") else 1
+
+
 def cmd_reconstruct(args: argparse.Namespace) -> int:
     from .reconstruct import reconstruct
 
@@ -220,6 +230,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--dpi", type=int, default=300)
     b.add_argument("--dictionary", default="DICT_4X4_50")
     b.set_defaults(func=cmd_board)
+
+    vi = sub.add_parser("verify-ipa", help="检查未签名 IPA（bundle id / 架构 / 最低 iOS 版本）")
+    vi.add_argument("ipa")
+    vi.add_argument("--json-out", default=None)
+    vi.set_defaults(func=cmd_verify_ipa)
 
     r = sub.add_parser("reconstruct", help="对扫描文件夹做 LiDAR 融合（+ 可选标定 / 摄影测量）")
     r.add_argument("scan_dir")

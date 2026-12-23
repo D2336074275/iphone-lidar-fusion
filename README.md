@@ -8,7 +8,7 @@
 
 > **当前状态（2026-12-24）**
 > - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
-> - iOS 源码已完成并推送 GitHub；GitHub Actions（macOS）构建未签名 IPA **正在排队**（run 51389641304）。
+> - iOS 源码已完成并推送 GitHub；GitHub 托管 macOS runner 当前容量紧张（任务排队 15 分钟后会被取消，已实测），正在重试并准备备选构建通道，**未签名 IPA 尚未产出**。
 > - **还没有在真 iPhone 上实测过**：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
 
 ## 合成自测结果（可复现）
@@ -35,9 +35,15 @@
 
 ## iOS 构建与安装
 
-**方式 A：GitHub Actions 未签名 IPA + Windows 自签（推荐，无需 Mac）**
+**方式 A：云端 macOS 构建未签名 IPA + Windows 自签（推荐，无需 Mac）**
 
-1. 打开 <https://github.com/D2336074275/iphone-lidar-fusion/actions>，等 `iOS Build` 跑完，下载 artifact `LiDARFusion-unsigned-ipa`，解压得 `LiDARFusion-unsigned.ipa`。
+1. 打开 <https://github.com/D2336074275/iphone-lidar-fusion/actions>，等 `iOS Build` 跑完，下载 artifact `LiDARFusion-unsigned-ipa`，解压得 `LiDARFusion-unsigned.ipa`。下载后建议在电脑上校验：
+
+   ```powershell
+   python tools/lifusion_cli.py verify-ipa LiDARFusion-unsigned.ipa
+   ```
+
+   会检查是否真的是 arm64 可执行文件、bundle id 是否 `com.dafeiyu.lidarfusion`、最低 iOS 版本以及是否未签名。
 2. Windows 安装 [Sideloadly](https://sideloadly.io/)；iPhone 用数据线连电脑，解锁并点「信任此电脑」。
 3. iPhone 打开 **设置 → 隐私与安全性 → 开发者模式**（iOS 16+，需重启确认）。
 4. Sideloadly 拖入 IPA，填自己的 Apple ID（免费账号即可），开始安装；首次需在 iPhone **设置 → 通用 → VPN 与设备管理** 里信任该开发者描述文件。
