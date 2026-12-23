@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lifusion"
+version = "0.1.0"
+description = "iPhone LiDAR Fusion - PC tools: USB export, ArUco metric calibration, Open3D TSDF fusion, PyCOLMAP photogrammetry"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.24",
+  "pillow>=9.5",
+  "opencv-python>=4.8",
+  # 0.20.0 has a bug: ScalableTSDFVolume activation rescales metric float depth
+  # by 1/1000 again -> empty mesh (isl-org/Open3D#7592). 0.19.0 works.
+  "open3d==0.19.0",
+  "pycolmap>=3.11",
+]
+
+[project.optional-dependencies]
+usb = ["pymobiledevice3>=4.0"]
+
+[project.scripts]
+lifusion = "lifusion.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "tools"}
+
+[tool.setuptools.packages.find]
+where = ["tools"]
+include = ["lifusion*"]

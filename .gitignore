@@ -17,3 +17,5 @@ DerivedData/
 # OS
 .DS_Store
 Thumbs.db
+demo_out/
+
