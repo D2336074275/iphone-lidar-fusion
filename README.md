@@ -8,8 +8,8 @@
 
 > **当前状态（2026-12-24）**
 > - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
-> - iOS 源码已完成并推送 GitHub；GitHub 托管 macOS runner 当前容量紧张（任务排队 15 分钟后会被取消，已实测）。已改用 **CircleCI** 的免费 macOS 额度（M4 机器）构建，需要在 CircleCI 上用 GitHub 登录并启用本仓库；目前**未签名 IPA 尚未产出**。
-> - **还没有在真 iPhone 上实测过**：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
+> - iOS 源码已完成；**未签名 IPA 已构建并校验通过**：`dist/LiDARFusion-unsigned.ipa`（728,848 字节，arm64，最低 iOS 17.0，bundle `com.dafeiyu.lidarfusion` 1.0.0，未签名）。实际构建走 **CircleCI** 免费 macOS 额度（`m4pro.medium` + Xcode 27.1.0）；GitHub Actions 托管 macOS runner 当时容量紧张（排队 15 分钟后被取消，已实测，配置保留）。
+> - **还没有在真 iPhone 上实测过**（签名安装进行中）：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
 
 ## 合成自测结果（可复现）
 
@@ -35,20 +35,21 @@
 
 ## iOS 构建与安装
 
-**方式 A：CircleCI 云端 macOS 构建未签名 IPA + Windows 自签（推荐，无需 Mac）**
+**方式 A：已产出未签名 IPA → Windows 上用 Sideloadly 自签安装（推荐，无需 Mac）**
 
-1. 用 GitHub 登录 <https://app.circleci.com/login>；首次需要给 CircleCI 授权并新增项目：**Projects → Set up a project → 选 `iphone-lidar-fusion` → Use existing `.circleci/config.yml` → Set Up Project**。仓库里已有 `.circleci/config.yml`（`m4pro.medium`、Xcode 27.1.0、不签名 Release 构建并打包 IPA）。
-2. 等 `build` 任务跑完，在任务页的 **Artifacts** 下载 `LiDARFusion-unsigned.ipa`。下载后建议在电脑上校验：
+1. 未签名包已经构建好：`dist/LiDARFusion-unsigned.ipa`（`.circleci/config.yml` 在 `m4pro.medium` + Xcode 27.1.0 上做无签名 Release 构建并打包；产物同时保存为 CircleCI 任务的 Artifacts）。需要重新构建时：用 GitHub 登录 <https://app.circleci.com/login> 并启用本仓库（Projects → Set up a project → 选 `iphone-lidar-fusion` → Use existing `.circleci/config.yml` → Set Up Project），然后推送或在 CircleCI 点 Re-run；也可调 `POST https://circleci.com/api/v2/project/gh/D2336074275/iphone-lidar-fusion/pipeline`（需个人 API 令牌）。
+2. 在电脑上校验包：
 
    ```powershell
-   python tools/lifusion_cli.py verify-ipa LiDARFusion-unsigned.ipa
+   python tools/lifusion_cli.py verify-ipa dist/LiDARFusion-unsigned.ipa
    ```
 
-   会检查是否真的是 arm64 可执行文件、bundle id 是否 `com.dafeiyu.lidarfusion`、最低 iOS 版本以及是否未签名。
-3. Windows 安装 [Sideloadly](https://sideloadly.io/)；iPhone 用数据线连电脑，解锁并点「信任此电脑」。
+   会检查是否真的是 arm64 可执行文件、bundle id 是否 `com.dafeiyu.lidarfusion`、最低 iOS 版本以及是否未签名。当前包校验结果为 OK。
+3. Windows 上运行 [Sideloadly](https://sideloadly.io/)（本机绿色版在 `D:\Sideloadly\sideloadly.exe`）；iPhone 用数据线连电脑、解锁并点「信任此电脑」。
 4. iPhone 打开 **设置 → 隐私与安全性 → 开发者模式**（iOS 16+，需重启确认）。
-5. Sideloadly 拖入 IPA，填自己的 Apple ID（免费账号即可），开始安装；首次需在 iPhone **设置 → 通用 → VPN 与设备管理** 里信任该开发者描述文件。
-6. 免费 Apple ID 签名 **7 天过期**，过期后重签即可（重签覆盖 App，但 App 内 Documents 的扫描数据保留；保险起见先导出）。
+5. Sideloadly 拖入 IPA，填自己的 Apple ID（免费账号即可），开始安装。
+6. 首次运行若提示「不受信任的开发者」，在 iPhone **设置 → 通用 → VPN 与设备管理** 里信任自己的 Apple ID 描述文件。
+7. 免费 Apple ID 签名 **7 天过期**，过期后重签即可（重签覆盖 App，但 App 内 Documents 的扫描数据保留；保险起见先导出）。
 
 **方式 B：自己用 Mac/Xcode 构建**：`cd ios && xcodegen generate`，用 Xcode 打开 `LiDARFusion.xcodeproj`，在 Signing 里选自己的 Team，连真机运行（免费账号同样 7 天）。
 
@@ -116,9 +117,9 @@ tools/lifusion/            Windows 端 Python 包
 tools/lifusion_cli.py      脚本入口（无需安装即可运行）
 tests/                     unittest（几何、标定、合成端到端）
 sample_board/              可直接打印的 A4 标定板 PDF/PNG
-.github/workflows/ios.yml  GitHub Actions macOS 构建 → 未签名 IPA artifact
-.circleci/config.yml       CircleCI macOS 构建（免费额度，产出未签名 IPA；GitHub Actions macOS runner 缺货时的实际通道）
 .github/workflows/ios.yml  GitHub Actions macOS 构建（保留；runner 有容量时也会产出同名 IPA）
+.circleci/config.yml       CircleCI macOS 构建（实际产出未签名 IPA 的通道）
+dist/                      已构建的未签名 IPA 与构建日志（本地产物，不入库）
 ```
 
 ## 数据格式（Scans/<id>/）

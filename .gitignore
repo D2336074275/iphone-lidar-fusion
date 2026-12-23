@@ -20,3 +20,6 @@ Thumbs.db
 demo_out/
 
 demo_run.log
+
+# built app package
+dist/
