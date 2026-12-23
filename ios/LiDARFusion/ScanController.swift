@@ -97,6 +97,11 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             config.sceneReconstruction = .mesh
         }
+        // Without a format that supports high-resolution frame capturing, captureHighResolutionFrame
+        // may silently return a low-resolution still instead of the full 12MP photo.
+        if let highResFormat = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            config.videoFormat = highResFormat
+        }
         config.isAutoFocusEnabled = true
         config.environmentTexturing = .none
         config.planeDetection = []

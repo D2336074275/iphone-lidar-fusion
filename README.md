@@ -97,7 +97,7 @@ python tools/lifusion_cli.py -v reconstruct pulled\Scans\<scanId> --out outputs\
 - 依赖：`pip install -e .`（numpy、pillow、opencv-python、**open3d==0.19.0**、pycolmap）；USB 额外 `pip install -e ".[usb]"`。国内可用 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。
 - **Open3D 必须 0.19.0**：0.20.0 的 `ScalableTSDFVolume` 会把已是米的 float 深度再除 1000 导致空网格（[isl-org/Open3D#7592](https://github.com/isl-org/Open3D/issues/7592)）。`pyproject.toml` 已锁版本。
 - pycolmap 用 CPU，不需要单独装 COLMAP 或 CUDA。
-- 测试：`python -m unittest discover -s tests -v`（4 个测试，约 1.2 秒）；`python tools/lifusion_cli.py demo --out demo_out --photogrammetry`（约 60 秒）。
+- 测试：`python -m unittest discover -s tests -v`（7 个测试，约 1.2 秒）；`python tools/lifusion_cli.py demo --out demo_out --photogrammetry`（约 60 秒）。
 
 ## 目录
 
@@ -115,7 +115,8 @@ tools/lifusion/            Windows 端 Python 包
 tools/lifusion_cli.py      脚本入口（无需安装即可运行）
 tests/                     unittest（几何、标定、合成端到端）
 sample_board/              可直接打印的 A4 标定板 PDF/PNG
-.github/workflows/ios.yml  macOS 构建 → 未签名 IPA artifact
+.github/workflows/ios.yml  GitHub Actions macOS 构建 → 未签名 IPA artifact
+.cirrus.yml                Cirrus CI 备选 macOS 构建（GitHub runner 缺机器时用）
 ```
 
 ## 数据格式（Scans/<id>/）
