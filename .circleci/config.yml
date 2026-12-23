@@ -1,0 +1,42 @@
+version: 2.1
+
+jobs:
+  build:
+    macos:
+      xcode: 27.1.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Show toolchain
+          command: |
+            sw_vers
+            xcodebuild -version
+      - run:
+          name: Build unsigned app and package IPA
+          command: |
+            set -euo pipefail
+            brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+            xcodegen --version
+            cd ios
+            xcodegen generate
+            xcodebuild -project LiDARFusion.xcodeproj -scheme LiDARFusion -configuration Release \
+              -sdk iphoneos -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+              build 2>&1 | tee xcodebuild.log
+            rm -rf Payload LiDARFusion-unsigned.ipa
+            mkdir -p Payload
+            cp -R build/Build/Products/Release-iphoneos/LiDARFusion.app Payload/
+            zip -qry LiDARFusion-unsigned.ipa Payload
+            ls -la LiDARFusion-unsigned.ipa
+      - store_artifacts:
+          path: ios/LiDARFusion-unsigned.ipa
+          destination: ipa
+      - store_artifacts:
+          path: ios/xcodebuild.log
+          destination: logs
+
+workflows:
+  build-ipa:
+    jobs:
+      - build
