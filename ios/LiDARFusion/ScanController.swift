@@ -4,6 +4,10 @@ import SwiftUI
 import UIKit
 import CoreImage
 import Metal
+import QuartzCore
+import CoreVideo
+import CoreMedia
+import simd
 
 struct ScanSummary: Identifiable, Hashable {
     let id: String
@@ -596,11 +600,10 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     private func deviceIdentifier() -> String {
         var info = utsname()
         uname(&info)
-        let mirror = Mirror(reflecting: info.machine)
-        let id = mirror.children.compactMap { $0.value as? Int8 }
-            .filter { $0 != 0 }
-            .map { String(UnicodeScalar(UInt8($0))) }
-            .joined()
+        let id = withUnsafeBytes(of: &info.machine) { raw -> String in
+            let bytes = raw.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
         return id.isEmpty ? UIDevice.current.model : id
     }
 
