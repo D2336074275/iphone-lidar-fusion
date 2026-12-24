@@ -200,6 +200,48 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_view(args: argparse.Namespace) -> int:
+    """Open a reconstruction result (or a single mesh/point-cloud file) in an interactive Open3D window."""
+    import open3d as o3d
+
+    path = Path(args.path)
+    if path.is_dir():
+        chosen: Optional[Path] = None
+        for name in ("lidar_mesh.ply", "lidar_mesh.obj", "lidar_fused.ply"):
+            if (path / name).exists():
+                chosen = path / name
+                break
+        if chosen is None:
+            print(f"目录里没有找到 lidar_mesh.ply / .obj / lidar_fused.ply: {path}")
+            return 1
+        path = chosen
+    if not path.exists():
+        print(f"文件不存在: {path}")
+        return 1
+
+    suffix = path.suffix.lower()
+    is_pointcloud = suffix == ".ply" and "mesh" not in path.stem.lower()
+    if is_pointcloud:
+        geom = o3d.io.read_point_cloud(str(path))
+    else:
+        mesh = o3d.io.read_triangle_mesh(str(path))
+        if len(mesh.triangles) == 0 and len(mesh.vertices) == 0:
+            print(f"读取失败或为空: {path}")
+            return 1
+        mesh.compute_vertex_normals()
+        geom = mesh
+    print(f"[view] {path}  ({'point cloud' if is_pointcloud else 'mesh'}) — 关闭窗口退出")
+    o3d.visualization.draw_geometries(
+        [geom],
+        window_name=f"LiDAR Fusion - {path.name}",
+        width=1280,
+        height=900,
+        left=80,
+        top=60,
+    )
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lifusion", description="iPhone LiDAR Fusion — 电脑端工具（USB 导出 / 标定 / TSDF 融合 / 摄影测量）")
@@ -276,6 +318,10 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--no-calibrate", action="store_true")
     dm.add_argument("--photogrammetry", action="store_true", help="额外渲染多视角纹理照片并跑 pycolmap 摄影测量（较慢，约 40 秒）")
     dm.set_defaults(func=cmd_demo)
+
+    vw = sub.add_parser("view", help="用 Open3D 交互窗口查看重建结果（可直接给输出目录或 .ply/.obj/.stl 文件）")
+    vw.add_argument("path", help="重建输出目录（含 lidar_mesh.ply）或模型文件路径")
+    vw.set_defaults(func=cmd_view)
     return p
 
 

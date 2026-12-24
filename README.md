@@ -2,14 +2,16 @@
 
 把 iPhone（LiDAR 机型）用**数据线连到 Windows 电脑**，用自研 iOS App 采集激光雷达深度、12MP 照片和相机位姿，再在电脑上融合成高精度三维模型的整套工具。
 
-- **iOS 采集 App**（Swift + ARKit，iOS 17+）：LiDAR 深度 + 置信度 + 逐帧相机内参/位姿 + 约每 1.25 秒一张 12MP 高清照片；数据存在 App 的 `Documents/Scans/<id>/`，可从“文件”App 或数据线导出。
+- **iOS 采集 App**（Swift + ARKit，iOS 17+）：LiDAR 深度 + 置信度 + 逐帧相机内参/位姿 + 约每 1.25 秒一张 12MP 高清照片；**扫描时实时显示已扫位置的点云预览和覆盖面积，扫完自动弹出可旋转/缩放的 3D 点云查看器**；数据存在 App 的 `Documents/Scans/<id>/`，可从“记录”列表、文件App 或数据线导出。
 - **电脑端 `lifusion`**（Windows / Python）：USB 拉取扫描 → 完整性校验 → ArUco 标定板求尺度修正 → Open3D TSDF 多帧融合 → pycolmap 高清照片摄影测量并与 ARKit 对齐 → 导出 OBJ / PLY / GLB / STL + 精度报告。
 - 精度优先的设计：LiDAR 提供稠密几何与米制框架，高清照片做 SfM 精化/细节，打印标定板消除 ARKit 的尺度漂移。
 
 > **当前状态（2026-12-24）**
 > - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
 > - iOS 源码已完成；**未签名 IPA 已构建并校验通过**：`dist/LiDARFusion-unsigned.ipa`（728,848 字节，arm64，最低 iOS 17.0，bundle `com.dafeiyu.lidarfusion` 1.0.0，未签名）。实际构建走 **CircleCI** 免费 macOS 额度（`m4pro.medium` + Xcode 27.1.0）；GitHub Actions 托管 macOS runner 当时容量紧张（排队 15 分钟后被取消，已实测，配置保留）。
-> - **已用 Sideloadly + 用户自己的免费 Apple ID 签名安装到 iPhone 13 Pro Max**（2026-12-24 17:55，手机显示名 `LiDAR Fusion`，设备上的 bundle id 为 `com.dafeiyu.lidarfusion.4LJK5438DP`，Team ID `4LJK5438DP`，免费签名 7 天有效）。**尚未做真机扫描实测**：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
+> - **已用 Sideloadly + 用户自己的免费 Apple ID 签名安装到 iPhone 13 Pro Max**（2026-12-24 17:55，手机显示名 `LiDAR Fusion`，设备上的 bundle id 为 `com.dafeiyu.lidarfusion.4LJK5438DP`，Team ID `4LJK5438DP`，免费签名 7 天有效）。
+> - **真机数据已跑通**：2026-12-24 18:01–18:03 在手机上完成两次短扫描（「测试」125 帧 / 9 张 12MP / 14 秒；第二次 111 帧 / 8 张 / 12 秒），经 USB `pull` 到 `pulled\Scans\`；第一段用 5 mm 体素、`--min-conf 1` 做 TSDF 融合成功：**125/125 帧，1,824,340 顶点 / 3,255,498 三角 / 26.01 m²，16.3 秒**，输出在 `real_out\scan_test\`，预览图 `preview_a.png`。这是 14 秒绕扫房间一角的部分重建（墙面+物体），**尚未放标定板，ARKit 尺度未校正，也还没做摄影测量实测**；合成数据的 1.2 mm 不代表真机精度，精确误差要等带标定板的正式扫描。
+> - **v1.1 界面升级（实时点云 + 静态查看器）**：源码已提交（`980a5ac`），CircleCI 重新构建中；装到手机后即可在 App 里直接看到扫到了哪里。
 
 ## 合成自测结果（可复现）
 
@@ -63,11 +65,24 @@
 
 `sample_board/calibration_board_A4.pdf` 已生成（A4、300 dpi）。打印时务必选「**实际大小 / 100%**」，不要选「适应页面」。打印后用尺子量两码中心距与码边长；不是标称值就以实测为准。需要重新生成：`python tools/lifusion_cli.py board --out calibration_board_A4`。
 
-**② iPhone 扫描**
+**② iPhone 扫描（实时看到扫了哪里）**
 
 1. 把物体和标定板放在同一平面/区域，光线均匀、画面有纹理（纯白/纯黑/镜面/透明物体效果差，可垫有纹理的桌布）。
 2. 打开 App → 开始扫描：围绕主体 **慢速** 环绕一圈以上，距离 30–80 cm，保持主体和标定板一直在画面里；每 1.25 秒自动拍一张 12MP 照片（也可手动拍）。至少从 3 个不同角度（侧/俯/仰）把整张标定板拍清楚（两个码都要完整入画）。
-3. 结束扫描，App 自动保存并列出所有扫描。
+   - 扫描期间顶部会出现**「实时点云预览」**小窗：已扫到的表面按高度上色（蓝=低、绿=中、黄/红=高），自动缓慢旋转；旁边实时显示**点数**和**已覆盖面积 ≈ x.xx m²**。模型转不到、暗着/有缺口的方向就是还没扫到的地方，转过去多补几秒即可。
+   - 点「停止并保存」后自动弹出**静态 3D 查看器**：单指拖动旋转、双指捏合缩放、双指拖动平移，底部显示点数与覆盖面积。
+3. 之后随时点右上角「记录 N」→ 点任意一条扫描，也可以再次进入这个 3D 查看器；左滑仍可删除。
+
+**查看模型（手机 / 电脑）**
+
+- **手机上**：如上一节，实时预览在扫描中显示；静态查看器在扫描结束后自动打开，也可从「记录」列表进入。手机端显示的是 LiDAR 深度点云（2 cm 体素降采样、最多约 16 万点，按高度上色），用于确认覆盖范围和大致形状；**带纹理的高精度网格由电脑端生成**。
+- **电脑上（最方便）**：重建完成后直接运行（目录里会自动找 `lidar_mesh.ply`；也可传给 `.ply/.obj/.stl` 文件）：
+
+  ```powershell
+  python tools/lifusion_cli.py view real_out\scan_test
+  ```
+
+  会弹出 Open3D 交互窗口，鼠标拖动旋转、滚轮缩放。也可用 Blender / MeshLab / CloudCompare 打开 `real_out\scan_test\lidar_mesh.glb`（或 `.obj` / `.ply`）。`preview_a.png` 这类预览图是给没装 3D 软件时快速看的。
 
 **③ 数据线导出（Windows）**
 
