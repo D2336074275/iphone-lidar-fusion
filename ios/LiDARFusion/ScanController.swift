@@ -40,6 +40,9 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var liveVertices: [CloudVertex] = []
     @Published private(set) var livePointCount = 0
     @Published private(set) var liveCoveredArea = 0.0
+    /// Real-time distance guidance: non-nil when the phone is too close / too far for reliable LiDAR.
+    @Published private(set) var distanceHint: String? = nil
+    @Published private(set) var isTooClose = false
     /// Set when a scan finishes (or a row is tapped) to present the static 3D viewer.
     @Published var presentedScan: ScanSummary? = nil
 
@@ -183,6 +186,8 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         liveVertices = []
         livePointCount = 0
         liveCoveredArea = 0
+        distanceHint = nil
+        isTooClose = false
         liveQueue.async { [weak self] in
             guard let self else { return }
             self.liveVoxels.removeAll()
@@ -437,6 +442,8 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         let origin = SIMD3<Float>(Float(transform[12]), Float(transform[13]), Float(transform[14]))
         let step = 4
         var v = 0
+        var depthSamples: [Float] = []
+        depthSamples.reserveCapacity(4096)
         while v < h {
             let rowBase = v * w
             var u = 0
@@ -446,6 +453,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
                 if depth >= 0.15 && depth <= 3.0 {
                     var ok = true
                     if let conf { ok = conf[i] >= 1 }
+                    if ok && depthSamples.count < 4000 { depthSamples.append(depth) }
                     if ok && liveVoxels.count < liveMaxPoints {
                         let x = (Float(u) + 0.5 - cx) / fx * depth
                         let y = (Float(v) + 0.5 - cy) / fy * depth
@@ -461,6 +469,21 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             }
             v += step
         }
+        // Distance guidance: iPhone LiDAR is only reliable from roughly 0.3 m to 5 m.
+        var hint: String? = nil
+        var tooClose = false
+        if depthSamples.count >= 20 {
+            depthSamples.sort()
+            let median = depthSamples[depthSamples.count / 2]
+            if median < 0.30 {
+                hint = "太近了！把手机退到 30–80 cm 再扫"
+                tooClose = true
+            } else if median > 1.2 {
+                hint = "有点远：靠近到 30–80 cm 细节更清楚"
+            }
+        } else {
+            hint = "没测到有效深度：对准物体，保持 30–80 cm"
+        }
         if lastLivePublish != 0 && timestamp - lastLivePublish < 0.4 { return }
         lastLivePublish = timestamp
         let snapshot = Array(liveVoxels.values)
@@ -470,6 +493,8 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             self.liveVertices = snapshot
             self.livePointCount = snapshot.count
             self.liveCoveredArea = area
+            self.distanceHint = hint
+            self.isTooClose = tooClose
         }
     }
 

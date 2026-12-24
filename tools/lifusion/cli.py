@@ -153,6 +153,7 @@ def cmd_reconstruct(args: argparse.Namespace) -> int:
         args.scan_dir, args.out,
         voxel_size=args.voxel_size, sdf_trunc_factor=args.sdf_trunc_factor,
         max_depth=args.max_depth, min_depth=args.min_depth, min_conf=args.min_conf,
+        smooth_iters=args.smooth, min_cluster_tris=args.min_cluster_tris,
         frame_stride=args.frame_stride, max_frames=args.max_frames, start=args.start,
         include_limited=args.include_limited,
         calibrate=args.calibrate, board_center_mm=args.board_center_mm,
@@ -290,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-depth", type=float, default=5.0)
     r.add_argument("--min-depth", type=float, default=0.05)
     r.add_argument("--min-conf", type=int, default=0, help="0=全部, 1=medium+high, 2=只 high")
+    r.add_argument("--smooth", type=int, default=0, help="Taubin 平滑迭代次数（如 10；让表面更连贯，0=关闭）")
+    r.add_argument("--min-cluster-tris", type=int, default=0, help="丢弃三角面数小于 N 的碎片（如 200；0=关闭）")
     r.add_argument("--frame-stride", type=int, default=1)
     r.add_argument("--max-frames", type=int, default=0)
     r.add_argument("--start", type=int, default=0)

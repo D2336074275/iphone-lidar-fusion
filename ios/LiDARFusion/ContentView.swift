@@ -123,6 +123,15 @@ struct ContentView: View {
                 Text("实时点云预览")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
+                if let hint = controller.distanceHint {
+                    Text(hint)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(controller.isTooClose ? Color.red : Color.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background((controller.isTooClose ? Color.red : Color.orange).opacity(0.2), in: Capsule())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text(String(format: "%.2f 万点", Double(controller.livePointCount) / 10000.0))
                     .font(.system(.title3, design: .rounded).weight(.bold))
                     .monospacedDigit()

@@ -150,6 +150,8 @@ def fuse_tsdf(
     max_depth: float = 5.0,
     min_depth: float = 0.05,
     min_conf: int = 0,
+    smooth_iters: int = 0,
+    min_cluster_tris: int = 0,
     frame_stride: int = 1,
     max_frames: int = 0,
     start: int = 0,
@@ -249,6 +251,34 @@ def fuse_tsdf(
     except Exception as exc:  # noqa: BLE001
         log(f"[tsdf] mesh cleanup warning: {exc}")
 
+    # Drop small floating islands left by noisy/no-confidence depth samples.
+    cluster_stats: Dict[str, Any] = {}
+    if min_cluster_tris and min_cluster_tris > 0 and len(mesh.triangles):
+        try:
+            tri_clusters, cluster_n_tris, cluster_area = mesh.cluster_connected_triangles()
+            tri_clusters = np.asarray(tri_clusters)
+            cluster_n_tris = np.asarray(cluster_n_tris)
+            keep = cluster_n_tris >= int(min_cluster_tris)
+            keep_mask = keep[tri_clusters]
+            removed = int((~keep_mask).sum())
+            mesh.remove_triangles_by_mask(~keep_mask)
+            mesh.remove_unreferenced_vertices()
+            cluster_stats = {
+                "clusters_before": int(len(cluster_n_tris)),
+                "clusters_kept": int(keep.sum()),
+                "triangles_removed": removed,
+            }
+            log(f"[tsdf] cluster filter: kept {int(keep.sum())}/{len(cluster_n_tris)} clusters, removed {removed} tiny triangles")
+        except Exception as exc:  # noqa: BLE001
+            log(f"[tsdf] cluster filter warning: {exc}")
+
+    if smooth_iters and smooth_iters > 0 and len(mesh.vertices):
+        try:
+            mesh = mesh.filter_smooth_taubin(number_of_iterations=int(smooth_iters), lambda_filter=0.5, mu=-0.53)
+            log(f"[tsdf] Taubin smoothing x{smooth_iters}")
+        except Exception as exc:  # noqa: BLE001
+            log(f"[tsdf] smoothing warning: {exc}")
+
     # High-resolution per-vertex colours projected from the saved 1920x1440
     # frames.  This replaces the dark/blurry colour layer produced by Open3D's
     # 256x192 depth-resolution colour integration.
@@ -292,6 +322,9 @@ def fuse_tsdf(
         "sdf_trunc_m": float(voxel_size * sdf_trunc_factor * scale),
         "max_depth_m": max_depth,
         "min_confidence": min_conf,
+        "smooth_iters": int(smooth_iters),
+        "min_cluster_tris": int(min_cluster_tris),
+        "cluster_filter": cluster_stats,
         "frame_stride": frame_stride,
         "scale_applied": float(scale),
         "seconds": round(time.time() - t0, 2),
