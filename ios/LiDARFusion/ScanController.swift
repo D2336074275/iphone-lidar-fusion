@@ -697,12 +697,24 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func deleteScan(_ scan: ScanSummary) {
+        deleteScans([scan])
+    }
+
+    /// Deletes several saved scans (used by the list's multi-select mode).
+    func deleteScans(_ items: [ScanSummary]) {
         guard !isScanning else { return }
-        do {
-            try FileManager.default.removeItem(at: scan.url)
-            reloadScans()
-        } catch {
-            errorMessage = "删除失败：\(error.localizedDescription)"
+        let fm = FileManager.default
+        var failures: [String] = []
+        for s in items {
+            do {
+                try fm.removeItem(at: s.url)
+            } catch {
+                failures.append("\(s.name)：\(error.localizedDescription)")
+            }
+        }
+        reloadScans()
+        if !failures.isEmpty {
+            errorMessage = "部分删除失败：\n" + failures.joined(separator: "\n")
         }
     }
 

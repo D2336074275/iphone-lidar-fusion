@@ -13,6 +13,8 @@ from .scan import (
     depth_intrinsics,
     frame_confidence,
     frame_depth,
+    image_intrinsics,
+    transform_cv_to_world_cv,
     transform_world_to_camera_cv,
 )
 
@@ -43,6 +45,100 @@ def select_frames(
         idx = np.linspace(0, len(frames) - 1, max_frames).round().astype(int)
         frames = [frames[i] for i in sorted(set(idx.tolist()))]
     return frames
+
+
+def colorize_mesh_from_frames(
+    scan: ScanData,
+    mesh: Any,
+    frames: List[Dict[str, Any]],
+    *,
+    max_depth: float = 5.0,
+    log: Callable[[str], None] = print,
+) -> Dict[str, Any]:
+    """Colour every mesh vertex by projecting it into the full-resolution RGB frames.
+
+    The TSDF volume color layer (Open3D 0.19) only receives a 256x192 copy of the
+    frame and leaves many vertices black, which looks blurry/dark.  Here each
+    vertex picks the closest camera that sees it (inside the frustum and not
+    hidden behind the measured depth) and takes the colour from that frame's
+    1920x1440 JPEG, giving crisp per-vertex colors for free.
+
+    Vertex coordinates are expected in ARKit world units (same as ``frames``).
+    """
+    from PIL import Image
+
+    t0 = time.time()
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    n = len(vertices)
+    if n == 0:
+        return {"colored": 0, "total": 0}
+    best_dist2 = np.full(n, np.inf, dtype=np.float64)
+    best_rgb = np.zeros((n, 3), dtype=np.uint8)
+    used = 0
+    margin = 8
+    for fr in frames:
+        img_rel = fr.get("image") or ""
+        img_path = scan.path / img_rel if img_rel else None
+        if img_path is None or not img_path.exists():
+            continue
+        W, H = int(fr["imageWidth"]), int(fr["imageHeight"])
+        try:
+            T = transform_cv_to_world_cv(fr)
+            fx, fy, cx, cy = image_intrinsics(fr)
+        except Exception:  # noqa: BLE001
+            continue
+        R, C = T[:3, :3], T[:3, 3]
+        pc = (vertices - C) @ R  # world -> camera (OpenCV: +Z forward)
+        z = pc[:, 2]
+        u = fx * pc[:, 0] / z + cx
+        v = fy * pc[:, 1] / z + cy
+        inside = (z > 0.08) & (z < max_depth) & (u >= margin) & (u < W - margin) & (v >= margin) & (v < H - margin)
+        idx = np.flatnonzero(inside)
+        if idx.size == 0:
+            continue
+        # Occlusion test using the measured (low-res) depth map.
+        try:
+            depth = frame_depth(scan, fr)
+            dh, dw = depth.shape
+            du = np.clip((u[idx] * dw / W).astype(np.int32), 0, dw - 1)
+            dv = np.clip((v[idx] * dh / H).astype(np.int32), 0, dh - 1)
+            dz = depth[dv, du]
+            vis = np.isfinite(dz) & (dz > 0.0) & (z[idx] <= dz * 1.06 + 0.03)
+            idx = idx[vis]
+        except Exception:  # noqa: BLE001
+            pass
+        if idx.size == 0:
+            continue
+        d2 = z[idx] ** 2
+        closer = d2 < best_dist2[idx]
+        idx = idx[closer]
+        if idx.size == 0:
+            continue
+        try:
+            with Image.open(img_path) as im:
+                rgb = np.asarray(im.convert("RGB"))
+            if rgb.shape[0] != H or rgb.shape[1] != W:
+                rgb = np.asarray(Image.fromarray(rgb).resize((W, H), Image.BILINEAR))
+        except Exception:  # noqa: BLE001
+            continue
+        ui = np.clip(np.rint(u[idx]).astype(np.int32), 0, W - 1)
+        vi = np.clip(np.rint(v[idx]).astype(np.int32), 0, H - 1)
+        best_rgb[idx] = rgb[vi, ui]
+        best_dist2[idx] = d2[closer]
+        used += 1
+
+    seen = np.isfinite(best_dist2)
+    n_seen = int(seen.sum())
+    if n_seen:
+        fill = np.median(best_rgb[seen].astype(np.float32), axis=0).astype(np.uint8)
+    else:
+        fill = np.array([150, 150, 150], dtype=np.uint8)
+    best_rgb[~seen] = fill
+    import open3d as o3d
+
+    mesh.vertex_colors = o3d.utility.Vector3dVector(best_rgb.astype(np.float64) / 255.0)
+    log(f"[tsdf] colourised {n_seen}/{n} vertices from {used} frames ({time.time()-t0:.1f}s)")
+    return {"colored": n_seen, "total": n, "frames_used": used, "seconds": round(time.time() - t0, 2)}
 
 
 def fuse_tsdf(
@@ -93,6 +189,7 @@ def fuse_tsdf(
 
     integrated = 0
     skipped = 0
+    integrated_frames: List[Dict[str, Any]] = []
     for i, fr in enumerate(frames):
         try:
             dw, dh = int(fr["depthWidth"]), int(fr["depthHeight"])
@@ -130,6 +227,7 @@ def fuse_tsdf(
             extrinsic = transform_world_to_camera_cv(fr)
             volume.integrate(rgbd, intr, extrinsic)
             integrated += 1
+            integrated_frames.append(fr)
         except Exception as exc:  # noqa: BLE001
             skipped += 1
             log(f"[tsdf] frame {fr.get('index')} skipped: {exc}")
@@ -151,14 +249,24 @@ def fuse_tsdf(
     except Exception as exc:  # noqa: BLE001
         log(f"[tsdf] mesh cleanup warning: {exc}")
 
-    # point cloud: extract from TSDF, fall back to mesh vertices
-    pcd = None
-    try:
-        pcd = volume.extract_point_cloud()
-    except Exception:  # noqa: BLE001
-        pcd = o3d.geometry.PointCloud(mesh.vertices)
+    # High-resolution per-vertex colours projected from the saved 1920x1440
+    # frames.  This replaces the dark/blurry colour layer produced by Open3D's
+    # 256x192 depth-resolution colour integration.
+    color_stats: Dict[str, Any] = {}
+    if has_color and len(mesh.vertices):
+        try:
+            color_stats = colorize_mesh_from_frames(scan, mesh, integrated_frames, max_depth=max_depth, log=log)
+        except Exception as exc:  # noqa: BLE001
+            log(f"[tsdf] colour projection warning: {exc}")
+
+    # Point cloud = the coloured mesh surface samples (vertices + normals).
+    pcd = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.asarray(mesh.vertices)))
+    if mesh.has_vertex_colors():
         pcd.colors = mesh.vertex_colors
+    if mesh.has_vertex_normals():
         pcd.normals = mesh.vertex_normals
+    else:
+        pcd.estimate_normals()
 
     if abs(scale - 1.0) > 1e-12:
         S = np.diag([scale, scale, scale, 1.0])
@@ -187,6 +295,7 @@ def fuse_tsdf(
         "frame_stride": frame_stride,
         "scale_applied": float(scale),
         "seconds": round(time.time() - t0, 2),
+        "color": color_stats,
         "files": {},
     }
     if len(verts):

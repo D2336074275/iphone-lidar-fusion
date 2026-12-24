@@ -276,6 +276,17 @@ struct ScanListView: View {
     @ObservedObject var controller: ScanController
     @Environment(\.dismiss) private var dismiss
     @State private var pendingDelete: ScanSummary?
+    @State private var selecting = false
+    @State private var selectedIDs: Set<String> = []
+    @State private var confirmBatchDelete = false
+
+    private var selectedScans: [ScanSummary] {
+        controller.scans.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var allSelected: Bool {
+        !controller.scans.isEmpty && selectedScans.count == controller.scans.count
+    }
 
     var body: some View {
         NavigationStack {
@@ -288,39 +299,85 @@ struct ScanListView: View {
                     )
                 } else {
                     ForEach(controller.scans) { scan in
-                        NavigationLink(value: scan) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(scan.name)
-                                    .font(.headline)
-                                Text("\(scan.frameCount) 帧深度 · \(scan.photoCount) 张高清 · \(String(format: "%.1f", scan.sizeMB)) MB")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(scan.createdAt)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                pendingDelete = scan
+                        if selecting {
+                            Button {
+                                toggle(scan)
                             } label: {
-                                Label("删除", systemImage: "trash")
+                                HStack(spacing: 12) {
+                                    Image(systemName: selectedIDs.contains(scan.id) ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(selectedIDs.contains(scan.id) ? Color.accentColor : Color.secondary)
+                                    scanRow(scan)
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            NavigationLink(value: scan) {
+                                scanRow(scan)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    pendingDelete = scan
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("扫描记录")
+            .navigationTitle(selecting ? "选择要删除的记录" : "扫描记录")
             .navigationDestination(for: ScanSummary.self) { scan in
                 ScanModelView(scan: scan)
             }
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !controller.scans.isEmpty {
+                        if selecting {
+                            Button(allSelected ? "取消全选" : "全选") {
+                                toggleAll()
+                            }
+                            Button("取消") {
+                                withAnimation {
+                                    selecting = false
+                                    selectedIDs.removeAll()
+                                }
+                            }
+                        } else {
+                            Button("选择") {
+                                withAnimation {
+                                    selecting = true
+                                    selectedIDs.removeAll()
+                                }
+                            }
+                        }
+                    }
+                }
+                if selecting {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(role: .destructive) {
+                            confirmBatchDelete = true
+                        } label: {
+                            Label(selectedIDs.isEmpty ? "删除已选" : "删除已选（\(selectedIDs.count)）", systemImage: "trash")
+                                .font(.headline)
+                        }
+                        .disabled(selectedIDs.isEmpty)
+                    }
                 }
             }
             .onAppear { controller.reloadScans() }
+            .onChange(of: controller.scans) { _, scans in
+                let valid = Set(scans.map { $0.id })
+                selectedIDs.formIntersection(valid)
+                if scans.isEmpty {
+                    selecting = false
+                }
+            }
             .confirmationDialog(
                 "删除这个扫描？",
                 isPresented: Binding(
@@ -339,6 +396,50 @@ struct ScanListView: View {
             } message: {
                 Text("手机里的这份扫描数据会被删除，电脑上已导出的不受影响。")
             }
+            .confirmationDialog(
+                "删除选中的 \(selectedIDs.count) 条扫描？",
+                isPresented: $confirmBatchDelete,
+                titleVisibility: .visible
+            ) {
+                Button("删除 \(selectedIDs.count) 条", role: .destructive) {
+                    controller.deleteScans(selectedScans)
+                    selectedIDs.removeAll()
+                    selecting = false
+                }
+                Button("取消", role: .cancel) { }
+            } message: {
+                Text("手机里的这些扫描数据会被删除，电脑上已导出的不受影响。")
+            }
+        }
+    }
+
+    private func scanRow(_ scan: ScanSummary) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(scan.name)
+                .font(.headline)
+            Text("\(scan.frameCount) 帧深度 · \(scan.photoCount) 张高清 · \(String(format: "%.1f", scan.sizeMB)) MB")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(scan.createdAt)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func toggle(_ scan: ScanSummary) {
+        if selectedIDs.contains(scan.id) {
+            selectedIDs.remove(scan.id)
+        } else {
+            selectedIDs.insert(scan.id)
+        }
+    }
+
+    private func toggleAll() {
+        if allSelected {
+            selectedIDs.removeAll()
+        } else {
+            selectedIDs = Set(controller.scans.map { $0.id })
         }
     }
 }

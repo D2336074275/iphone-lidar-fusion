@@ -2,14 +2,15 @@
 
 把 iPhone（LiDAR 机型）用**数据线连到 Windows 电脑**，用自研 iOS App 采集激光雷达深度、12MP 照片和相机位姿，再在电脑上融合成高精度三维模型的整套工具。
 
-- **iOS 采集 App**（Swift + ARKit，iOS 17+）：LiDAR 深度 + 置信度 + 逐帧相机内参/位姿 + 约每 1.25 秒一张 12MP 高清照片；**扫描时实时显示已扫位置的点云预览和覆盖面积，扫完自动弹出可旋转/缩放的 3D 点云查看器**；数据存在 App 的 `Documents/Scans/<id>/`，可从“记录”列表、文件App 或数据线导出。
-- **电脑端 `lifusion`**（Windows / Python）：USB 拉取扫描 → 完整性校验 → ArUco 标定板求尺度修正 → Open3D TSDF 多帧融合 → pycolmap 高清照片摄影测量并与 ARKit 对齐 → 导出 OBJ / PLY / GLB / STL + 精度报告。
+- **iOS 采集 App**（Swift + ARKit，iOS 17+）：LiDAR 深度 + 置信度 + 逐帧相机内参/位姿 + 约每 1.25 秒一张 12MP 高清照片；**扫描时实时显示已扫位置的点云预览和覆盖面积，扫完自动弹出可旋转/缩放的 3D 点云查看器**；记录列表支持**多选删除 / 全选删除**；数据存在 App 的 `Documents/Scans/<id>/`，可从“记录”列表、文件App 或数据线导出。
+- **电脑端 `lifusion`**（Windows / Python）：USB 拉取扫描 → 完整性校验 → ArUco 标定板求尺度修正 → Open3D TSDF 多帧融合 → **真彩色投影（全分辨率 1920×1440 帧按最近可见视角给每个顶点上色）** → pycolmap 高清照片摄影测量并与 ARKit 对齐 → 导出带顶点色的 OBJ / PLY / GLB / STL + 精度报告。
 - 精度优先的设计：LiDAR 提供稠密几何与米制框架，高清照片做 SfM 精化/细节，打印标定板消除 ARKit 的尺度漂移。
 
 > **当前状态（2026-12-24）**
 > - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
 > - iOS 源码已完成；**未签名 IPA 已构建并校验通过**：`dist/LiDARFusion-unsigned.ipa`（v2，794,038 字节，sha256 `c117a100…`，arm64，最低 iOS 17.0，bundle `com.dafeiyu.lidarfusion` 1.0.0，未签名）。实际构建走 **CircleCI** 免费 macOS 额度（`m4pro.medium` + Xcode 27.1.0，job 3 `BUILD SUCCEEDED`）；GitHub Actions 托管 macOS runner 当时容量紧张（排队 15 分钟后被取消，已实测，配置保留）。从 CircleCI 下载 artifact 要带 `Circle-Token` 请求头，不带会返回 404。
 > - **已用 Sideloadly + 用户自己的免费 Apple ID 签名安装到 iPhone 13 Pro Max**（2026-12-24 17:55 首次安装，18:13 覆盖升级到 v2；手机显示名 `LiDAR Fusion`，设备上的 bundle id 为 `com.dafeiyu.lidarfusion.4LJK5438DP`，Team ID `4LJK5438DP`，免费签名 7 天有效）。
+> - **v1.3 更新（2026-12-24 晚）**：① App 记录列表新增多选删除：右上角「选择」→ 单选/「全选」→ 底部「删除已选（N）」→ 确认；手机里的旧 3 条记录已按用户要求删除（App 显示「记录 0」）。② 电脑端改用 1920×1440 全分辨率帧给网格顶点投影上色（`tsdf.colorize_mesh_from_frames`），替换 Open3D 低分辨率且偏暗的色层：重跑第 ① 段扫描 `real_out\scan1_color\` → 1,724,918/1,824,340 顶点着色、GLB 带顶点色（平均 RGB 91,74,59）、彩色预览 `colorpreview_a/b/c.png`。
 > - **真机扫描已跑通**（2026-12-24，共 3 段）：
 >   - ①「测试」125 帧 / 9 张 12MP / 14 秒 → 5 mm 体素、`--min-conf 1` 的 TSDF 融合：**125/125 帧，1,824,340 顶点 / 3,255,498 三角 / 26.01 m²，16.3 秒**（`real_out\scan_test\`，预览 `preview_a.png`）。
 >   - ② 111 帧 / 8 张 / 12 秒（`pulled\Scans\20261224-180322-590`，未重建）。
