@@ -64,3 +64,14 @@ struct PhotoRecord: Codable {
     var cameraImageWidth: Int
     var cameraImageHeight: Int
 }
+
+/// One ARKit scene-reconstruction mesh chunk (ARMeshAnchor) snapshot written when a scan stops.
+/// `transform` is column-major anchor-local -> ARKit-world; vertices are anchor-local float32 xyz.
+struct MeshRecord: Codable {
+    var id: String
+    var transform: [Double]
+    var vertexCount: Int
+    var faceCount: Int
+    var vertexFile: String
+    var indexFile: String
+}

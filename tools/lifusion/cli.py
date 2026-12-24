@@ -162,6 +162,7 @@ def cmd_reconstruct(args: argparse.Namespace) -> int:
         photogrammetry=not args.no_photogrammetry, photo_stride=args.photo_stride,
         max_photos=args.max_photos, matcher=args.matcher,
         sift_max_size=args.sift_max_size, sift_max_features=args.sift_max_features,
+        source=args.source,
         log=lambda s: print(s, flush=True),
     )
     print("\n===== 重建完成 =====")
@@ -309,6 +310,10 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--matcher", choices=["auto", "exhaustive", "sequential"], default="auto")
     r.add_argument("--sift-max-size", type=int, default=2400, help="SIFT 前把照片缩到的最长边（像素）")
     r.add_argument("--sift-max-features", type=int, default=8192)
+    r.add_argument(
+        "--source", choices=["auto", "mesh", "tsdf"], default="auto",
+        help="几何来源：auto（有新 App 导出的 ARKit 网格快照就用它，否则逐帧 TSDF）；mesh=只用 ARKit 网格；tsdf=只用逐帧深度融合",
+    )
     r.set_defaults(func=cmd_reconstruct)
 
     dm = sub.add_parser("demo", help="合成已知场景自测（无需 iPhone）")

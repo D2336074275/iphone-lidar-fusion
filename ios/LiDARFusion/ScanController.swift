@@ -73,6 +73,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     private var lastHighResTimestamp: TimeInterval = 0
     private var isCapturingHighRes = false
     private var generation = 0
+    private var latestMeshAnchors: [ARMeshAnchor] = []
 
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -135,7 +136,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         let id = Self.idFormatter.string(from: now)
         let dir = root.appendingPathComponent(id, isDirectory: true)
         do {
-            for sub in ["depth", "confidence", "images", "photos"] {
+            for sub in ["depth", "confidence", "images", "photos", "mesh"] {
                 try fm.createDirectory(
                     at: dir.appendingPathComponent(sub, isDirectory: true),
                     withIntermediateDirectories: true
@@ -179,6 +180,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         lastFrameImageTimestamp = 0
         lastHighResTimestamp = 0
         isCapturingHighRes = false
+        latestMeshAnchors = []
         generation += 1
         frameCount = 0
         photoCount = 0
@@ -217,6 +219,9 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         UIApplication.shared.isIdleTimerDisabled = false
         isCapturingHighRes = false
 
+        // Snapshot ARKit's own fused scene-reconstruction mesh (if any) before the session moves on.
+        let (meshRecords, meshBlobs) = snapshotMeshAnchors()
+
         guard var m = manifest, let dir = currentDir else { return }
         m.endedAt = isoFormatter.string(from: Date())
         m.frameCount = frameIndex
@@ -239,6 +244,21 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
                 }
             }
         }
+        if !meshRecords.isEmpty {
+            writeQueue.async {
+                let fm = FileManager.default
+                let meshDir = dir.appendingPathComponent("mesh", isDirectory: true)
+                try? fm.createDirectory(at: meshDir, withIntermediateDirectories: true)
+                for (rel, blob) in meshBlobs {
+                    try? blob.write(to: dir.appendingPathComponent(rel))
+                }
+                let meshURL = dir.appendingPathComponent("mesh.jsonl")
+                try? Data().write(to: meshURL)
+                for rec in meshRecords {
+                    Self.appendJSONLine(rec, to: meshURL)
+                }
+            }
+        }
     }
 
     func stopScanIfNeeded() {
@@ -255,6 +275,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         let tracking = frame.camera.trackingState
         updateTracking(tracking)
+        latestMeshAnchors = frame.anchors.compactMap { $0 as? ARMeshAnchor }
         guard isScanning else { return }
         if case .normal = tracking {} else { return }
 
@@ -627,6 +648,57 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             }
         }
         return a
+    }
+
+    // MARK: - ARKit scene-reconstruction mesh export
+
+    /// Copies the current ARMeshAnchor geometry into plain binary blobs:
+    ///   mesh/<uuid>.v.f32  little-endian Float32 xyz (anchor-local)
+    ///   mesh/<uuid>.i.u32  little-endian UInt32 triangle indices
+    private func snapshotMeshAnchors() -> ([MeshRecord], [String: Data]) {
+        var records: [MeshRecord] = []
+        var blobs: [String: Data] = [:]
+        for anchor in latestMeshAnchors {
+            let geom = anchor.geometry
+            let vcount = geom.vertices.count
+            let faces = geom.faces
+            let fcount = faces.count
+            let per = faces.indexCountPerElement
+            let idxCount = fcount * per
+            guard vcount > 0, fcount > 0, idxCount > 0, faces.bytesPerIndex == 4, per == 3 else { continue }
+
+            let vbuf = geom.vertices.buffer.contents()
+            let voff = geom.vertices.offset
+            let vstride = geom.vertices.stride
+            var vdata = Data(count: vcount * 12)
+            vdata.withUnsafeMutableBytes { dst in
+                guard let d = dst.baseAddress else { return }
+                for i in 0..<vcount {
+                    memcpy(d.advanced(by: i * 12), vbuf.advanced(by: voff + i * vstride), 12)
+                }
+            }
+            let ibuf = faces.buffer.contents()
+            let ioff = faces.offset
+            var idata = Data(count: idxCount * 4)
+            idata.withUnsafeMutableBytes { dst in
+                guard let d = dst.baseAddress else { return }
+                memcpy(d, ibuf.advanced(by: ioff), idxCount * 4)
+            }
+            let id = anchor.identifier.uuidString
+            let vfile = "mesh/\(id).v.f32"
+            let ifile = "mesh/\(id).i.u32"
+            blobs[vfile] = vdata
+            blobs[ifile] = idata
+            records.append(MeshRecord(
+                id: id,
+                transform: transformArray(anchor.transform),
+                vertexCount: vcount,
+                faceCount: fcount,
+                vertexFile: vfile,
+                indexFile: ifile
+            ))
+        }
+        return (records, blobs)
     }
 
     private func trackingString(_ state: ARCamera.TrackingState) -> String {

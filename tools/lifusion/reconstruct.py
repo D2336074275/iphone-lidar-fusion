@@ -13,6 +13,7 @@ from .calibration import (
     DEFAULT_MARKER_SIZE_MM,
     estimate_scale,
 )
+from .armesh import fuse_armesh, has_armesh
 from .photogrammetry import run_colmap_sparse
 from .scan import ScanData
 from .tsdf import fuse_tsdf
@@ -60,6 +61,7 @@ def reconstruct(
     matcher: str = "auto",
     sift_max_size: int = 2400,
     sift_max_features: int = 8192,
+    source: str = "auto",
     log: Callable[[str], None] = print,
 ) -> Dict[str, Any]:
     t_all = time.time()
@@ -102,6 +104,7 @@ def reconstruct(
             "max_frames": max_frames,
             "include_limited": include_limited,
             "photogrammetry": photogrammetry,
+            "source": source,
         },
         "warnings": [],
     }
@@ -145,27 +148,60 @@ def reconstruct(
     calib["board_marker_mm"] = marker_mm
     report["calibration"] = calib
 
-    # ---------------- 2. LiDAR TSDF fusion ----------------
-    log(f"[lidar] TSDF fusion: voxel={voxel_size*1000:.1f} mm, sdf_trunc={voxel_size*sdf_trunc_factor*1000:.1f} mm …")
-    try:
-        tsdf = fuse_tsdf(
-            scan, out,
-            voxel_size=voxel_size, sdf_trunc_factor=sdf_trunc_factor,
-            max_depth=max_depth, min_depth=min_depth, min_conf=min_conf,
-            smooth_iters=smooth_iters, min_cluster_tris=min_cluster_tris,
-            frame_stride=frame_stride, max_frames=max_frames, start=start,
-            include_limited=include_limited, scale=scale, log=log,
-        )
-    except Exception as exc:  # noqa: BLE001
+    # ---------------- 2. geometry: ARKit fused mesh (preferred) or per-frame TSDF ----------------
+    use_armesh = source in ("auto", "mesh") and has_armesh(scan.path)
+    if source == "mesh" and not use_armesh:
         report["ok"] = False
-        report["error"] = f"LiDAR TSDF fusion failed: {exc}"
+        report["error"] = "source=mesh requested but the scan has no ARKit mesh snapshot (mesh.jsonl)"
         (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        raise
-    report["lidar"] = tsdf["stats"]
-    log(
-        f"[lidar] mesh: {tsdf['stats']['vertices']} vertices, {tsdf['stats']['triangles']} triangles, "
-        f"{tsdf['stats']['surface_area_m2']:.4f} m², {tsdf['stats']['seconds']}s"
-    )
+        raise RuntimeError(report["error"])
+    tsdf: Optional[Dict[str, Any]] = None
+    if use_armesh:
+        log("[lidar] using ARKit scene-reconstruction mesh (ARMeshAnchor snapshots) + colour projection …")
+        try:
+            tsdf = fuse_armesh(
+                scan, out,
+                min_cluster_tris=min_cluster_tris, smooth_iters=smooth_iters,
+                max_depth=max_depth, scale=scale, log=log,
+            )
+            report["lidar"] = tsdf["stats"]
+            report["lidar"]["source"] = "arkit_mesh"
+            log(
+                f"[lidar] mesh: {tsdf['stats']['vertices']} vertices, {tsdf['stats']['triangles']} triangles, "
+                f"{tsdf['stats']['surface_area_m2']:.4f} m², {tsdf['stats']['seconds']}s"
+            )
+        except Exception as exc:  # noqa: BLE001
+            if source == "mesh":
+                report["ok"] = False
+                report["error"] = f"ARKit mesh reconstruction failed: {exc}"
+                (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                raise
+            log(f"[lidar] ARKit mesh path failed ({exc}); falling back to TSDF")
+            report["warnings"].append("ARKit mesh export was unusable; fell back to TSDF: " + str(exc))
+            use_armesh = False
+
+    if not use_armesh:
+        log(f"[lidar] TSDF fusion: voxel={voxel_size*1000:.1f} mm, sdf_trunc={voxel_size*sdf_trunc_factor*1000:.1f} mm …")
+        try:
+            tsdf = fuse_tsdf(
+                scan, out,
+                voxel_size=voxel_size, sdf_trunc_factor=sdf_trunc_factor,
+                max_depth=max_depth, min_depth=min_depth, min_conf=min_conf,
+                smooth_iters=smooth_iters, min_cluster_tris=min_cluster_tris,
+                frame_stride=frame_stride, max_frames=max_frames, start=start,
+                include_limited=include_limited, scale=scale, log=log,
+            )
+        except Exception as exc:  # noqa: BLE001
+            report["ok"] = False
+            report["error"] = f"LiDAR TSDF fusion failed: {exc}"
+            (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            raise
+        report["lidar"] = tsdf["stats"]
+        report["lidar"]["source"] = "tsdf"
+        log(
+            f"[lidar] mesh: {tsdf['stats']['vertices']} vertices, {tsdf['stats']['triangles']} triangles, "
+            f"{tsdf['stats']['surface_area_m2']:.4f} m², {tsdf['stats']['seconds']}s"
+        )
 
     # ---------------- 3. photogrammetry ----------------
     if photogrammetry:

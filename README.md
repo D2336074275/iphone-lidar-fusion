@@ -13,6 +13,7 @@
 > - **v1.3 更新（2026-12-24 晚）**：① App 记录列表新增多选删除：右上角「选择」→ 单选/「全选」→ 底部「删除已选（N）」→ 确认；手机里的旧 3 条记录已按用户要求删除（App 显示「记录 0」）。② 电脑端改用 1920×1440 全分辨率帧给网格顶点投影上色（`tsdf.colorize_mesh_from_frames`），替换 Open3D 低分辨率且偏暗的色层：重跑第 ① 段扫描 `real_out\scan1_color\` → 1,724,918/1,824,340 顶点着色、GLB 带顶点色（平均 RGB 91,74,59）、彩色预览 `colorpreview_a/b/c.png`。
 > - **v1.4 已安装（2026-12-24 18:30）**：CircleCI pipeline #4 / job 4 构建成功（IPA 816,983 字节，sha256 见 `dist/`，Sideloadly 显示 hash `f4075b8d50a30afd4c4fd49116133845`），覆盖安装后启动显示「记录 0」。记录列表在多选模式下：右上角「选择」→ 勾选或「全选」→ 底部「删除已选（N）」→ 确认。
 > - **v1.5（距离引导 + 抗噪融合）**：扫描时实时给出距离提示——有效深度中位数 **< 30 cm → 红色「太近了！把手机退到 30–80 cm 再扫」**；> 1.2 m → 橙色提示靠近；没有有效深度 → 提示对准物体。电脑端 `reconstruct` 新增 `--smooth N`（Taubin 平滑）与 `--min-cluster-tris N`（按连通分量丢弃小碎片），配合 `--min-conf 2` 只用高置信深度做抗噪重建。
+> - **v1.6（改走 ARKit 原生融合网格）**：App 在停止扫描时把 `sceneReconstruction` 的 `ARMeshAnchor` 快照导出到 `mesh.jsonl` + `mesh/<uuid>.v.f32 / .i.u32`；电脑端 `reconstruct` 默认 `--source auto`：扫描里有网格快照就用 ARKit 自己融合好的世界坐标网格，只用帧位姿/12MP 图做全分辨率顶点上色，不再用逐帧深度自己积分；没有快照的旧扫描自动回退 TSDF（`--source tsdf` / `--source mesh` 可强制）。原因：真机对照发现 ARKit 每帧 `sceneDepth` 与 `ARCamera` 位姿不自洽（第 0 帧位姿跳 2–3 m、去掉第 0 帧后 6 秒连续帧仍碎、桌面平面每帧漂移数毫米到厘米），逐帧 TSDF 因此重影碎片化；ARKit 内部网格是在同一 SLAM 会话里连续融合的结果，是成熟 App 同款路线。
 > - **真机扫描已跑通**（2026-12-24，共 3 段）：
 >   - ①「测试」125 帧 / 9 张 12MP / 14 秒 → 5 mm 体素、`--min-conf 1` 的 TSDF 融合：**125/125 帧，1,824,340 顶点 / 3,255,498 三角 / 26.01 m²，16.3 秒**（`real_out\scan_test\`，预览 `preview_a.png`）。
 >   - ② 111 帧 / 8 张 / 12 秒（`pulled\Scans\20261224-180322-590`，未重建）。
@@ -40,7 +41,7 @@
 
 1. **采集**：ARKit `sceneDepth`（Float32，米）256×192 深度 + `confidenceMap`，每帧保存 4×4 camera-to-world 位姿（列主序，ARKit/OpenGL 相机系：+X 右、+Y 上、朝 −Z）和对应图像内参 `[fx, fy, cx, cy]`；同时抓 `captureHighResolutionFrame` 的 12MP JPEG（≥1.25 秒一张，含当帧位姿和内参）。
 2. **尺度标定**：iPhone LiDAR/ARKit 的绝对尺度会漂（典型 1–3%）。打印 A4 标定板（两个 ArUco 码，默认码边 45 mm、中心距 144 mm），扫描时放物体旁，从不同角度拍到完整两个码；电脑端检测角点 → 多视图三角化 → 比较 ARKit 单位下的中心距与真实毫米数 → `真实米 = 系数 × ARKit 单位`。可传打印后实测值 `--board-center-mm` / `--board-marker-mm`。
-3. **LiDAR TSDF 融合**：所有 `trackingState=normal` 的帧用 Open3D `ScalableTSDFVolume` 融合（默认 5 mm 体素、20 mm 截断），提取网格并输出 PLY/OBJ/GLB/STL。
+3. **几何重建**：首选 **ARKit 原生网格**——`sceneReconstruction = .mesh` 产出的 `ARMeshAnchor` 快照（`mesh.jsonl` + 二进制顶点/索引）拼成一个网格，去重/去退化后做全分辨率帧上色与尺度缩放；没有网格快照时回退 **LiDAR TSDF 融合**（Open3D `ScalableTSDFVolume`，默认 5 mm 体素、20 mm 截断）。两条路都输出 PLY/OBJ/GLB/STL。
 4. **摄影测量**：从高清照片中挑与 12MP 对齐的视图，pycolmap 做 SIFT 特征 → 匹配 → 增量 SfM（CPU）；用 Umeyama 把 COLMAP 坐标系对齐到 ARKit 世界系。输出对齐后的稀疏点云 `photo_sparse.ply` 和各照片位姿 `photogrammetry.json`。
    - 目前**主模型仍是 LiDAR TSDF 网格**；摄影测量分支输出的是对齐后的稀疏点云/位姿，尚未做稠密 MVS 或照片纹理贴图。
 
