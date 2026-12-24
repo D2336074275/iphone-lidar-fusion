@@ -137,6 +137,15 @@ python tools/lifusion_cli.py cadfit --scan real_out\scan_ef25\lidar_mesh.ply --c
 - 输出：`cadfit.json`（含 4×4 变换矩阵）、`cad_in_scan_frame.ply`（对齐后的 CAD）、`scan_deviation.ply`（按到 CAD 的距离上色的扫描）、`cadfit_overlay.png`（蓝=扫描、橙=CAD）、`cadfit_deviation.png`（偏差热图）。
 - 说明：扫描来自 ARKit，单位≈米；若 CAD 按毫米导出，尺度的理想值是 0.001，`scale` 相对理想值的偏离即扫描相对 CAD 的尺寸误差（前提：两者形状一致）。`--edge-filter-mm` 等参数不参与 cadfit，先重建好扫描网格再对齐。
 
+**快速量外形尺寸（不需要 CAD 对齐，适合方盒子类设备对照官方规格）**
+
+```powershell
+python tools/lifusion_cli.py measure --scan real_out\scan_me\lidar_mesh.ply --expect 99,99,98.3
+```
+
+- 计算扫描网格凸包的最小体积外接盒三边（默认按扫描单位=米换成毫米），与 `--expect`（毫米，逗号分隔）逐边比较偏差和比例。`--crop minx,miny,minz,maxx,maxy,maxz` 可裁掉背景，`--unit-mm` 可改单位换算（CAD 直接量时用 1）。
+- 例：对 `ME_mini\envelope\ME_mini_envelope_99x99x98.3.stl --unit-mm 1` 输出 99.00×99.00×98.30 mm。局限：孤立飞点或缺失面会让包络偏大/偏小，先用预览确认扫描干净。
+
 ## Windows 端安装
 
 - Python 3.10–3.12（已在 3.12.9 上验证）。本机当前已装好依赖，可直接用 `D:\Python312\python.exe`。

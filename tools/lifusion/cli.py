@@ -271,6 +271,44 @@ def cmd_cadfit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_measure(args: argparse.Namespace) -> int:
+    """量一个扫描网格的最小体积外接盒三边（mm），可与官方/图纸尺寸对比做快速校准。"""
+    import numpy as np
+    import trimesh
+    from .cadfit import _load_mesh
+
+    v, f = _load_mesh(args.scan)
+    pts = np.asarray(v, dtype=np.float64)
+    pts = pts[np.all(np.isfinite(pts), axis=1)]
+    if len(pts) < 4:
+        print("[error] 点太少，无法量尺寸")
+        return 2
+    if args.crop:
+        lo = np.array([float(x) for x in args.crop.split(",")[:3]])
+        hi = np.array([float(x) for x in args.crop.split(",")[3:6]])
+        pts = pts[np.all((pts >= lo) & (pts <= hi), axis=1)]
+    try:
+        hull = trimesh.convex.convex_hull(pts)
+        _, ext = trimesh.bounds.oriented_bounds(hull, angle_digits=2)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[error] 外接盒计算失败: {exc}")
+        return 1
+    dims = np.sort(np.asarray(ext, dtype=np.float64))[::-1] * args.unit_mm
+    print(f"扫描: {args.scan}  (凸包 {len(hull.vertices)} 顶点)")
+    print(f"外接盒三边: {dims[0]:.2f} × {dims[1]:.2f} × {dims[2]:.2f} mm")
+    if args.expect:
+        exp = np.sort(np.array([float(x) for x in args.expect.split(",")], dtype=np.float64))[::-1]
+        if len(exp) != 3:
+            print("[error] --expect 需要三个数，如 99,99,98.3")
+            return 2
+        for i, (d, e) in enumerate(zip(dims, exp), 1):
+            print(f"  边{i}: 扫描 {d:.2f} vs 期望 {e:.2f} mm → 偏差 {d - e:+.2f} mm ({(d - e) / e * 100:+.2f}%)")
+        ratio = float(np.mean(exp / dims))
+        print(f"  三边比例(期望/扫描)均值 {ratio:.6f}  → 扫描尺寸 × 该比例即为校准后的毫米值")
+    print("提示：这是扫描网格凸包的最小体积外接盒；孤立飞点、没扫全（缺面）都会让数字偏大/偏小。")
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lifusion", description="iPhone LiDAR Fusion — 电脑端工具（USB 导出 / 标定 / TSDF 融合 / 摄影测量）")
@@ -371,6 +409,13 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--seed", type=int, default=0)
     cf.add_argument("--no-preview", action="store_true", help="不生成对比预览 PNG")
     cf.set_defaults(func=cmd_cadfit)
+
+    ms = sub.add_parser("measure", help="量扫描网格的外接盒三边（mm），可与官方尺寸对比：--expect 99,99,98.3")
+    ms.add_argument("--scan", required=True, help="扫描网格 / 点云文件（PLY/OBJ/STL）")
+    ms.add_argument("--expect", default=None, help="期望外形三边（mm，逗号分隔，如 99,99,98.3）")
+    ms.add_argument("--unit-mm", type=float, default=1000.0, help="1 个扫描单位等于多少毫米（默认 1000，即 ARKit 米）")
+    ms.add_argument("--crop", default=None, help="裁剪范围 minx,miny,minz,maxx,maxy,maxz（扫描单位），去背景用")
+    ms.set_defaults(func=cmd_measure)
     return p
 
 
