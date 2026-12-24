@@ -153,6 +153,7 @@ def cmd_reconstruct(args: argparse.Namespace) -> int:
         args.scan_dir, args.out,
         voxel_size=args.voxel_size, sdf_trunc_factor=args.sdf_trunc_factor,
         max_depth=args.max_depth, min_depth=args.min_depth, min_conf=args.min_conf,
+        edge_filter=args.edge_filter_mm / 1000.0,
         smooth_iters=args.smooth, min_cluster_tris=args.min_cluster_tris,
         frame_stride=args.frame_stride, max_frames=args.max_frames, start=args.start,
         include_limited=args.include_limited,
@@ -244,6 +245,32 @@ def cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cadfit(args: argparse.Namespace) -> int:
+    from .cadfit import align_to_cad
+
+    rep = align_to_cad(
+        args.scan, args.cad, args.out, samples=args.samples, cad_samples=args.cad_samples,
+        scale_mode=args.scale_mode, inlier_mm=args.inlier_mm, seed=args.seed,
+        preview=not args.no_preview, log=lambda s: print(s, flush=True),
+    )
+    tr = rep["transform"]
+    mt = rep["metrics"]
+    c2s = mt["cad_to_scan"]
+    s2c = mt["scan_to_cad"]
+    print("\n===== CAD 对齐 / 尺寸校准完成 =====")
+    print(f"输出目录: {Path(args.out).resolve()}")
+    print(f"尺度系数: {tr['scale']:.6g} 扫描单位 / 1 CAD 单位")
+    print("  （扫描来自 ARKit，单位≈米；若 Inventor 按毫米导出，理想值≈0.001）")
+    print(f"CAD→扫描偏差: 中位 {c2s.get('median_mm', float('nan')):.2f} mm, P90 {c2s.get('p90_mm', float('nan')):.2f} mm, "
+          f"内点 RMS {c2s.get('rms_inlier_mm', float('nan')):.2f} mm ({c2s.get('fraction_within_inlier', 0) * 100:.1f}% CAD 表面在 {args.inlier_mm} mm 内)")
+    print(f"扫描→CAD 距离: 中位 {s2c.get('median_mm', float('nan')):.2f} mm, P90 {s2c.get('p90_mm', float('nan')):.2f} mm, "
+          f"{mt.get('scan_fraction_within_inlier', 0) * 100:.1f}% 的扫描表面在 {args.inlier_mm} mm 内")
+    for w in rep.get("warnings", []):
+        print(f"注意: {w}")
+    print("完整报告: cadfit.json（含 4×4 变换矩阵）")
+    return 0
+
+
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lifusion", description="iPhone LiDAR Fusion — 电脑端工具（USB 导出 / 标定 / TSDF 融合 / 摄影测量）")
@@ -292,6 +319,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--max-depth", type=float, default=5.0)
     r.add_argument("--min-depth", type=float, default=0.05)
     r.add_argument("--min-conf", type=int, default=0, help="0=全部, 1=medium+high, 2=只 high")
+    r.add_argument("--edge-filter-mm", type=float, default=0.0, help="丢弃 3x3 邻域深度差 ≥ N 毫米的边缘/飞点像素（0=关闭；推荐 15–30）")
     r.add_argument("--smooth", type=int, default=0, help="Taubin 平滑迭代次数（如 10；让表面更连贯，0=关闭）")
     r.add_argument("--min-cluster-tris", type=int, default=0, help="丢弃三角面数小于 N 的碎片（如 200；0=关闭）")
     r.add_argument("--frame-stride", type=int, default=1)
@@ -330,6 +358,19 @@ def build_parser() -> argparse.ArgumentParser:
     vw = sub.add_parser("view", help="用 Open3D 交互窗口查看重建结果（可直接给输出目录或 .ply/.obj/.stl 文件）")
     vw.add_argument("path", help="重建输出目录（含 lidar_mesh.ply）或模型文件路径")
     vw.set_defaults(func=cmd_view)
+
+    cf = sub.add_parser("cadfit", help="把扫描网格与 CAD 模型（Inventor 导出的 STL/OBJ/PLY）对齐，估计缩放并输出尺寸偏差")
+    cf.add_argument("--scan", required=True, help="扫描网格，如 real_out/scanX/lidar_mesh.ply")
+    cf.add_argument("--cad", required=True, help="CAD 网格：STL / OBJ / PLY（Inventor: 导出 → CAD 格式 → STL）")
+    cf.add_argument("--out", required=True)
+    cf.add_argument("--samples", type=int, default=160000, help="扫描表面采样点数")
+    cf.add_argument("--cad-samples", type=int, default=220000, help="CAD 表面采样点数")
+    cf.add_argument("--scale-mode", choices=["uniform", "rigid"], default="uniform",
+                    help="uniform=自动估计一个统一缩放系数（推荐）；rigid=只用包围盒对角线比例，不估缩放")
+    cf.add_argument("--inlier-mm", type=float, default=2.0, help="内点阈值（毫米，默认 2）")
+    cf.add_argument("--seed", type=int, default=0)
+    cf.add_argument("--no-preview", action="store_true", help="不生成对比预览 PNG")
+    cf.set_defaults(func=cmd_cadfit)
     return p
 
 

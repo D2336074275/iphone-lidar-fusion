@@ -150,6 +150,7 @@ def fuse_tsdf(
     max_depth: float = 5.0,
     min_depth: float = 0.05,
     min_conf: int = 0,
+    edge_filter: float = 0.0,
     smooth_iters: int = 0,
     min_cluster_tris: int = 0,
     frame_stride: int = 1,
@@ -200,6 +201,15 @@ def fuse_tsdf(
             conf = frame_confidence(scan, fr) if min_conf > 0 else None
             if conf is not None:
                 valid &= conf >= min_conf
+            if edge_filter and edge_filter > 0:
+                # Flying pixels live on depth edges: drop any pixel whose 3x3
+                # neighbourhood spans a depth jump >= edge_filter (metres).
+                from scipy.ndimage import maximum_filter, minimum_filter
+
+                nb_ok = minimum_filter(valid.astype(np.uint8), size=3, mode="constant", cval=0) > 0
+                dmax = maximum_filter(np.where(valid, depth, 0.0), size=3, mode="constant", cval=0.0)
+                dmin = minimum_filter(np.where(valid, depth, 1e6), size=3, mode="constant", cval=1e6)
+                valid = nb_ok & ((dmax - dmin) < edge_filter)
             if not valid.any():
                 skipped += 1
                 continue
@@ -322,6 +332,7 @@ def fuse_tsdf(
         "sdf_trunc_m": float(voxel_size * sdf_trunc_factor * scale),
         "max_depth_m": max_depth,
         "min_confidence": min_conf,
+        "edge_filter_m": float(edge_filter),
         "smooth_iters": int(smooth_iters),
         "min_cluster_tris": int(min_cluster_tris),
         "cluster_filter": cluster_stats,

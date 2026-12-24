@@ -16,6 +16,7 @@
 > - **v1.6（改走 ARKit 原生融合网格，已安装 18:59）**：App 在停止扫描时把 `sceneReconstruction` 的 `ARMeshAnchor` 快照导出到 `mesh.jsonl` + `mesh/<uuid>.v.f32 / .i.u32`；电脑端 `reconstruct` 默认 `--source auto`：扫描里有网格快照就用 ARKit 自己融合好的世界坐标网格，只用帧位姿/12MP 图做全分辨率顶点上色，不再用逐帧深度自己积分；没有快照的旧扫描自动回退 TSDF（`--source tsdf` / `--source mesh` 可强制）。原因：真机对照发现 ARKit 每帧 `sceneDepth` 与 `ARCamera` 位姿不自洽（第 0 帧位姿跳 2–3 m、去掉第 0 帧后 6 秒连续帧仍碎、桌面平面每帧漂移数毫米到厘米），逐帧 TSDF 因此重影碎片化；ARKit 内部网格是在同一 SLAM 会话里连续融合的结果，是成熟 App 同款路线。CircleCI pipeline #7 / job 7 构建成功，IPA 830,630 字节（sha256 `0946e388…`），Sideloadly 覆盖安装到 18:59（免费签名 7 天）。
 > - **v1.7（微距提示放宽到 15 cm，已安装 19:10）**：用户要求“距离近就像微距相机一样”。`ScanController.swift` 的“太近”阈值从 0.30 m 降到 **0.15 m**（15 cm 以内才红字提示），>1.2 m 提示靠近，无有效深度提示 15–80 cm；`ContentView.swift` 底部提示改为「可像微距一样靠近到 ~15 cm 扫细节」。物理限制：LiDAR 约 10–15 cm 起才比较可靠，越近噪声越大；表面纹理细节仍靠 12MP 照片。CircleCI pipeline #8 / job 8 构建成功，IPA 830,699 字节，Sideloadly hash `97506737…`。
 > - **v1.7 真机验证**（`pulled\20261224-191612-901`，171 帧 / 13 张照片，约 19 秒原地转扫书桌）：`reconstruct --source auto` → `lidar.source=arkit_mesh`，5 个 anchor、3454 顶点 / 5090 三角 / 1.63 m²（`real_out\scan7\`，预览 `preview_c.png`），但 mesh 为 82 个连通碎片，只覆盖桌面局部；照片摄影测量 **13/13 张全部注册**、6461 个 3D 点、重投影 1.20 px、与 ARKit 对齐 RMS 2.8 mm（本机 pycolmap 无 CUDA，无法跑稠密立体匹配）。另试 `real_out\scan7_poisson\`（全局深度点云 + Poisson 平滑，172k 顶点）仍被位姿漂移/边缘噪声拉花，不成形。结论：v1.6 导出与 `--source mesh` 路径真机跑通，但 19 秒原地快扫的 ARKit 网格粒度不足，需要更慢、更长（60 秒以上）的扫描才有机会成形。
+> - **深度边缘滤波 + CAD 对齐工具（2026-12-24 19:45）**：`reconstruct` 新增 `--edge-filter-mm N`（丢弃 3×3 邻域深度差 ≥ N mm 的边缘/飞点像素）。对 scan7 用 `--source tsdf --voxel-size 0.01 --min-conf 1 --max-depth 1.5 --edge-filter-mm 25 --no-photogrammetry` → `real_out\scan7_ef25`（32,060 顶点 / 53,372 三角 / 1.88 m²）：丝状鬼影基本消失，木桌面、纸巾盒、彩色物体三块较连续、**顶点色**正确（输出为逐顶点颜色网格，无照片贴图）。新增 `cadfit` 子命令（`tools/lifusion/cadfit.py`）：扫描网格 + CAD STL/OBJ/PLY → FPFH+RANSAC 粗配准 → 多阶段 ICP（可估统一缩放）→ `cadfit.json`（4×4 变换、scale、CAD→扫描 / 扫描→CAD 偏差百分位、内点 RMS）+ `cad_to_scan_frame.ply` + `scan_deviation.ply` + 预览 PNG。合成测试 `tests/test_cadfit.py` 通过（真实缩放 1.03 → 估计 1.035，内点 RMS 0.65 mm）。
 > - **真机扫描已跑通**（2026-12-24，共 3 段）：
 >   - ①「测试」125 帧 / 9 张 12MP / 14 秒 → 5 mm 体素、`--min-conf 1` 的 TSDF 融合：**125/125 帧，1,824,340 顶点 / 3,255,498 三角 / 26.01 m²，16.3 秒**（`real_out\scan_test\`，预览 `preview_a.png`）。
 >   - ② 111 帧 / 8 张 / 12 秒（`pulled\Scans\20261224-180322-590`，未重建）。
@@ -119,9 +120,22 @@ python tools/lifusion_cli.py -v reconstruct pulled\Scans\<scanId> --out outputs\
 - 默认做 pycolmap 摄影测量（CPU，几分钟到十几分钟，视照片数量）；只要 LiDAR 网格加 `--no-photogrammetry`。
 - `--voxel-size 0.003` 可更细（5 mm → 3 mm，内存/时间显著增加）；`--min-conf 1` 只融合中/高置信度，`--min-conf 2` 只用高置信度（抗噪最稳）。
 - 抗噪档示例：`--min-conf 2 --smooth 10 --min-cluster-tris 200`（只融合高置信深度 → 丢弃三角面数 < 200 的孤立碎片 → Taubin 平滑 10 次）。对旧「测试」扫描该组合把 17,478 个碎块收敛成 381 个连通面（1,127,669 顶点 / 15.55 m²）；对 18:34 的过近扫描数据则无法挽回（见上文原因）。
+- 近距/手扫推荐档：`--source tsdf --voxel-size 0.01 --min-conf 1 --max-depth 1.5 --edge-filter-mm 25 --no-photogrammetry`（边缘滤波去飞点；scan7 实测最干净）。
 - 标定板实测值不是 144/45 mm 就改成实测数字；确定 ARKit 尺度没问题时可用 `--scale-override 1.0`，否则不要用。
 - 输出目录：`lidar_fused.ply`（点云）、`lidar_mesh.ply / .obj / .glb / .stl`、`photo_sparse.ply`（对齐后的照片稀疏点云）、`photogrammetry.json`、`report.json`（标定系数、耗时、计数、警告）。
 - 直接打开查看：Windows「3D 查看器」/ Blender / MeshLab / CloudCompare 可打开 GLB/OBJ/PLY/STL。
+
+**⑤ 与 CAD 模型做尺寸校准（Inventor → STL）**
+
+```powershell
+python tools/lifusion_cli.py cadfit --scan real_out\scan_ef25\lidar_mesh.ply --cad part.stl --out cadfit_out
+```
+
+- `--cad` 支持 STL / OBJ / PLY（Inventor：文件 → 导出 → CAD 格式 → STL；单位不限，工具会求「扫描单位 / 1 CAD 单位」的尺度系数）。
+- `--scale-mode uniform`（默认）在 ICP 里估一个统一缩放；`rigid` 不估缩放、只用包围盒对角线比例。
+- 报告 `metrics.cad_to_scan` 衡量 CAD 表面对扫描的贴合度（中位数 / P90 / P95、≤ `--inlier-mm` 的内点比例与 RMS）；`metrics.scan_to_cad` 是扫描表面到 CAD 的距离（衡量扫得全不全、哪里缺）。
+- 输出：`cadfit.json`（含 4×4 变换矩阵）、`cad_in_scan_frame.ply`（对齐后的 CAD）、`scan_deviation.ply`（按到 CAD 的距离上色的扫描）、`cadfit_overlay.png`（蓝=扫描、橙=CAD）、`cadfit_deviation.png`（偏差热图）。
+- 说明：扫描来自 ARKit，单位≈米；若 CAD 按毫米导出，尺度的理想值是 0.001，`scale` 相对理想值的偏离即扫描相对 CAD 的尺寸误差（前提：两者形状一致）。`--edge-filter-mm` 等参数不参与 cadfit，先重建好扫描网格再对齐。
 
 ## Windows 端安装
 
