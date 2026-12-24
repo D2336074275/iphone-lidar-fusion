@@ -9,7 +9,7 @@
 > **当前状态（2026-12-24）**
 > - 电脑端管线、单元测试、合成端到端自测：**已通过**（数据见下）。
 > - iOS 源码已完成；**未签名 IPA 已构建并校验通过**：`dist/LiDARFusion-unsigned.ipa`（728,848 字节，arm64，最低 iOS 17.0，bundle `com.dafeiyu.lidarfusion` 1.0.0，未签名）。实际构建走 **CircleCI** 免费 macOS 额度（`m4pro.medium` + Xcode 27.1.0）；GitHub Actions 托管 macOS runner 当时容量紧张（排队 15 分钟后被取消，已实测，配置保留）。
-> - **还没有在真 iPhone 上实测过**（签名安装进行中）：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
+> - **已用 Sideloadly + 用户自己的免费 Apple ID 签名安装到 iPhone 13 Pro Max**（2026-12-24 17:55，手机显示名 `LiDAR Fusion`，设备上的 bundle id 为 `com.dafeiyu.lidarfusion.4LJK5438DP`，Team ID `4LJK5438DP`，免费签名 7 天有效）。**尚未做真机扫描实测**：合成数据 1.2 mm 不代表真机能到 1.2 mm，真机首轮实测后再调参和更新本页。
 
 ## 合成自测结果（可复现）
 
@@ -54,7 +54,7 @@
 **方式 B：自己用 Mac/Xcode 构建**：`cd ios && xcodegen generate`，用 Xcode 打开 `LiDARFusion.xcodeproj`，在 Signing 里选自己的 Team，连真机运行（免费账号同样 7 天）。
 
 - 要求：iOS 17+，带 LiDAR 的机型（iPhone 12 Pro 及之后的 Pro/Pro Max，或相应 iPad Pro）；你的 iPhone 13 Pro Max（iOS 18.5）符合。
-- Bundle ID：`com.dafeiyu.lidarfusion`（改了的话 `pull --bundle-id <新id>`）。
+- Bundle ID：源码/未签名包里是 `com.dafeiyu.lidarfusion`；用免费 Apple ID 经 Sideloadly 签名后，设备上的实际 id 会带上 Team ID，例如本机实测为 `com.dafeiyu.lidarfusion.4LJK5438DP`。用 `pull` 时加上 `--bundle-id com.dafeiyu.lidarfusion.4LJK5438DP`（Team ID 变了就用 `devices` 或 `apps list` 查实际 id）。
 - 已开启 `UIFileSharingEnabled`：也可以直接在 iPhone「文件」App → 我的 iPhone → LiDAR Fusion 里看到 `Scans/` 并隔空投送/拷贝。
 
 ## 使用流程
@@ -74,7 +74,7 @@
 ```powershell
 pip install -e ".[usb]"           # 安装 USB 依赖 pymobiledevice3（只需一次）
 python tools/lifusion_cli.py devices
-python tools/lifusion_cli.py pull --dest pulled
+python tools/lifusion_cli.py pull --dest pulled --bundle-id com.dafeiyu.lidarfusion.4LJK5438DP
 # 全部扫描落在 pulled\Scans\<scanId>\，命令会打印每个扫描的路径并自动校验
 ```
 
