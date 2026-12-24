@@ -11,6 +11,7 @@
 > - iOS 源码已完成；**未签名 IPA 已构建并校验通过**：`dist/LiDARFusion-unsigned.ipa`（v2，794,038 字节，sha256 `c117a100…`，arm64，最低 iOS 17.0，bundle `com.dafeiyu.lidarfusion` 1.0.0，未签名）。实际构建走 **CircleCI** 免费 macOS 额度（`m4pro.medium` + Xcode 27.1.0，job 3 `BUILD SUCCEEDED`）；GitHub Actions 托管 macOS runner 当时容量紧张（排队 15 分钟后被取消，已实测，配置保留）。从 CircleCI 下载 artifact 要带 `Circle-Token` 请求头，不带会返回 404。
 > - **已用 Sideloadly + 用户自己的免费 Apple ID 签名安装到 iPhone 13 Pro Max**（2026-12-24 17:55 首次安装，18:13 覆盖升级到 v2；手机显示名 `LiDAR Fusion`，设备上的 bundle id 为 `com.dafeiyu.lidarfusion.4LJK5438DP`，Team ID `4LJK5438DP`，免费签名 7 天有效）。
 > - **v1.3 更新（2026-12-24 晚）**：① App 记录列表新增多选删除：右上角「选择」→ 单选/「全选」→ 底部「删除已选（N）」→ 确认；手机里的旧 3 条记录已按用户要求删除（App 显示「记录 0」）。② 电脑端改用 1920×1440 全分辨率帧给网格顶点投影上色（`tsdf.colorize_mesh_from_frames`），替换 Open3D 低分辨率且偏暗的色层：重跑第 ① 段扫描 `real_out\scan1_color\` → 1,724,918/1,824,340 顶点着色、GLB 带顶点色（平均 RGB 91,74,59）、彩色预览 `colorpreview_a/b/c.png`。
+> - **v1.4 已安装（2026-12-24 18:30）**：CircleCI pipeline #4 / job 4 构建成功（IPA 816,983 字节，sha256 见 `dist/`，Sideloadly 显示 hash `f4075b8d50a30afd4c4fd49116133845`），覆盖安装后启动显示「记录 0」。记录列表在多选模式下：右上角「选择」→ 勾选或「全选」→ 底部「删除已选（N）」→ 确认。
 > - **真机扫描已跑通**（2026-12-24，共 3 段）：
 >   - ①「测试」125 帧 / 9 张 12MP / 14 秒 → 5 mm 体素、`--min-conf 1` 的 TSDF 融合：**125/125 帧，1,824,340 顶点 / 3,255,498 三角 / 26.01 m²，16.3 秒**（`real_out\scan_test\`，预览 `preview_a.png`）。
 >   - ② 111 帧 / 8 张 / 12 秒（`pulled\Scans\20261224-180322-590`，未重建）。
