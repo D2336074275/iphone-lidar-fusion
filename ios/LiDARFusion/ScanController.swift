@@ -663,7 +663,7 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             let vcount = geom.vertices.count
             let faces = geom.faces
             let fcount = faces.count
-            let per = faces.indexCountPerElement
+            let per = faces.indexCountPerPrimitive
             let idxCount = fcount * per
             guard vcount > 0, fcount > 0, idxCount > 0, faces.bytesPerIndex == 4, per == 3 else { continue }
 
@@ -678,11 +678,10 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
                 }
             }
             let ibuf = faces.buffer.contents()
-            let ioff = faces.offset
             var idata = Data(count: idxCount * 4)
             idata.withUnsafeMutableBytes { dst in
                 guard let d = dst.baseAddress else { return }
-                memcpy(d, ibuf.advanced(by: ioff), idxCount * 4)
+                memcpy(d, ibuf, idxCount * 4)
             }
             let id = anchor.identifier.uuidString
             let vfile = "mesh/\(id).v.f32"
