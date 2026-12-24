@@ -111,7 +111,7 @@ def run_colmap_sparse(
     stride: int = 1,
     matcher: str = "auto",
     max_image_size: int = 2400,
-    sift_max_features: int = 8192,
+    sift_max_features: int = 16384,
     outlier_m: float = 0.08,
     photo_ids: Optional[List[int]] = None,
     log: Callable[[str], None] = print,
@@ -187,6 +187,11 @@ def run_colmap_sparse(
     ext_opts.max_image_size = int(max_image_size)
     try:
         ext_opts.sift.max_num_features = int(sift_max_features)
+        # Low-texture scenes (pastel/plain objects) yield few keypoints at the
+        # COLMAP default peak_threshold (0.0067).  Using a lower threshold
+        # extracts weaker but still valid corners, which greatly helps sparse
+        # real-device photos register.
+        ext_opts.sift.peak_threshold = 0.002
     except Exception:  # noqa: BLE001
         pass
 
