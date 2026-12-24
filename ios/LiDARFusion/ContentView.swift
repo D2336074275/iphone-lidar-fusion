@@ -226,7 +226,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                 }
-                Text("慢速环绕主体一周以上，距离 30–80 cm；保持画面有纹理、光线充足。扫完点「停止并保存」会自动进入 3D 点云查看；导出到电脑用 lifusion pull。")
+                Text("慢速环绕主体一周以上，距离 15–80 cm（可以像微距一样靠近到 15 cm 左右扫细节）；保持画面有纹理、光线充足。扫完点「停止并保存」会自动进入 3D 点云查看；导出到电脑用 lifusion pull。")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.leading)

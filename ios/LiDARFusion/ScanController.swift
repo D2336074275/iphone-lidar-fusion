@@ -490,20 +490,21 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             }
             v += step
         }
-        // Distance guidance: iPhone LiDAR is only reliable from roughly 0.3 m to 5 m.
+        // Distance guidance: close-up (macro-like) scanning is allowed down to ~15 cm;
+        // below that the LiDAR depth returns become too unreliable.
         var hint: String? = nil
         var tooClose = false
         if depthSamples.count >= 20 {
             depthSamples.sort()
             let median = depthSamples[depthSamples.count / 2]
-            if median < 0.30 {
-                hint = "太近了！把手机退到 30–80 cm 再扫"
+            if median < 0.15 {
+                hint = "太近了（<15 cm）：退一点再扫，激光雷达 15 cm 起才比较可靠"
                 tooClose = true
             } else if median > 1.2 {
-                hint = "有点远：靠近到 30–80 cm 细节更清楚"
+                hint = "有点远：靠近到 15–80 cm 细节更清楚"
             }
         } else {
-            hint = "没测到有效深度：对准物体，保持 30–80 cm"
+            hint = "没测到有效深度：对准物体，保持 15–80 cm（越近细节越多）"
         }
         if lastLivePublish != 0 && timestamp - lastLivePublish < 0.4 { return }
         lastLivePublish = timestamp
