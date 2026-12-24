@@ -78,6 +78,17 @@ def list_devices(
     return devices
 
 
+def _installed_ids(text: str, base: str = APP_BUNDLE_ID) -> List[str]:
+    """Bundle ids in ``apps list`` output that belong to our app.
+
+    Sideloadly installs a free-provisioning build under ``<base>.<TEAMID>`` (the
+    app's ALTBundleIdentifier keeps the original ``<base>``), so a pull must use
+    the suffixed id, not the original one. Longest (most specific) id first.
+    """
+    ids = set(re.findall(re.escape(base) + r"(?:\.[A-Za-z0-9]+)?", text))
+    return sorted(ids, key=lambda s: (-len(s), s))
+
+
 def find_app(
     udid: str,
     *,
@@ -88,10 +99,13 @@ def find_app(
     """Check whether the scanner app is installed; returns installed flag + bundle ids."""
     res = _run(["apps", "list", "--udid", udid, "--type", "User"], pmd3_path=pmd3_path, timeout=timeout)
     text = (res.stdout or "") + "\n" + (res.stderr or "")
-    ids = sorted(set(re.findall(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}", text)))
+    ids = _installed_ids(text, bundle_id)
+    resolved = ids[0] if ids else bundle_id
     return {
-        "bundle_id": bundle_id,
-        "installed": bundle_id in text or any(bundle_id in x for x in ids),
+        "bundle_id": resolved,
+        "requested_bundle_id": bundle_id,
+        "installed": bool(ids) or bundle_id in text,
+        "matching_bundle_ids": ids,
         "user_apps": ids,
         "exit_code": res.returncode,
     }
@@ -101,7 +115,7 @@ def pull_scans(
     udid: str,
     dest: str | Path,
     *,
-    bundle_id: str = APP_BUNDLE_ID,
+    bundle_id: Optional[str] = None,
     scan_id: Optional[str] = None,
     pmd3_path: Optional[str | Path] = None,
     timeout: float = 7200,
@@ -111,18 +125,30 @@ def pull_scans(
 
     Multiple raw USB/RangeAndDepth sessions cannot be open at once on Windows;
     make sure no other pymobiledevice3/libimobiledevice tool holds the device.
+
+    Uses the full-container house_arrest session and the path ``Documents/Scans``.
+    (``apps pull --documents`` resolves ``Scans`` against the wrong root and fails
+    with AFC OBJECT_NOT_FOUND on iOS 18.5, even though the folder exists.)
     """
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    remote = f"Scans/{scan_id}" if scan_id else "Scans"
-    local = dest / scan_id if scan_id else dest / "Scans"
-    local.mkdir(parents=True, exist_ok=True)
+    bundle = bundle_id or APP_BUNDLE_ID
+    if bundle == APP_BUNDLE_ID:
+        try:
+            info = find_app(udid, bundle_id=APP_BUNDLE_ID, pmd3_path=pmd3_path, timeout=120)
+            if info.get("matching_bundle_ids"):
+                bundle = info["matching_bundle_ids"][0]
+                log(f"[usb] installed bundle id: {bundle}")
+        except Exception as exc:  # noqa: BLE001
+            log(f"[usb] bundle id lookup failed, trying {bundle}: {exc}")
+    remote = f"Documents/Scans/{scan_id}" if scan_id else "Documents/Scans"
     res = _run(
-        ["apps", "pull", "--documents", "--udid", udid, bundle_id, remote, str(local)],
+        ["apps", "pull", "--udid", udid, bundle, remote, str(dest)],
         pmd3_path=pmd3_path,
         timeout=timeout,
         log=log,
     )
+    local = dest
     stdout_tail = "\n".join((res.stdout or "").splitlines()[-6:])
     stderr_tail = "\n".join((res.stderr or "").splitlines()[-12:])
     log(stdout_tail)

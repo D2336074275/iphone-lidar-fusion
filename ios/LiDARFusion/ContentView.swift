@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 struct ContentView: View {
     @StateObject private var controller = ScanController()
@@ -16,6 +17,10 @@ struct ContentView: View {
                     warningBanner(warning)
                         .padding(.top, 8)
                 }
+                if controller.isScanning {
+                    livePreviewCard
+                        .padding(.top, 8)
+                }
                 Spacer(minLength: 0)
                 VStack(spacing: 10) {
                     trackingPill
@@ -30,6 +35,9 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showScans) {
             ScanListView(controller: controller)
+        }
+        .fullScreenCover(item: $controller.presentedScan) { scan in
+            ScanModelView(scan: scan)
         }
         .alert(
             "提示",
@@ -96,6 +104,44 @@ struct ContentView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(.orange.opacity(0.5), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Live point cloud preview (during scanning)
+
+    private var livePreviewCard: some View {
+        HStack(spacing: 12) {
+            PointCloudView(vertices: controller.liveVertices, pointSize: 2.2, interactive: false, autoRotate: true, refit: true)
+                .frame(width: 122, height: 122)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+                )
+            VStack(alignment: .leading, spacing: 4) {
+                Text("实时点云预览")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                Text(String(format: "%.2f 万点", Double(controller.livePointCount) / 10000.0))
+                    .font(.system(.title3, design: .rounded).weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(.cyan)
+                Text(String(format: "已覆盖 ≈ %.2f m²", controller.liveCoveredArea))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.88))
+                Text("转动手机从不同角度补全；\n画面中暗的空缺 = 还没扫到的地方。")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.62))
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.12), lineWidth: 1)
         )
     }
 
@@ -171,7 +217,7 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                 }
-                Text("慢速环绕主体一周以上，距离 30–80 cm；保持画面有纹理、光线充足。扫完用数据线连电脑运行 lifusion pull 导出。")
+                Text("慢速环绕主体一周以上，距离 30–80 cm；保持画面有纹理、光线充足。扫完点「停止并保存」会自动进入 3D 点云查看；导出到电脑用 lifusion pull。")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.leading)
@@ -242,17 +288,19 @@ struct ScanListView: View {
                     )
                 } else {
                     ForEach(controller.scans) { scan in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(scan.name)
-                                .font(.headline)
-                            Text("\(scan.frameCount) 帧深度 · \(scan.photoCount) 张高清 · \(String(format: "%.1f", scan.sizeMB)) MB")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(scan.createdAt)
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                        NavigationLink(value: scan) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(scan.name)
+                                    .font(.headline)
+                                Text("\(scan.frameCount) 帧深度 · \(scan.photoCount) 张高清 · \(String(format: "%.1f", scan.sizeMB)) MB")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(scan.createdAt)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 pendingDelete = scan
@@ -264,6 +312,9 @@ struct ScanListView: View {
                 }
             }
             .navigationTitle("扫描记录")
+            .navigationDestination(for: ScanSummary.self) { scan in
+                ScanModelView(scan: scan)
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

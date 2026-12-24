@@ -88,7 +88,11 @@ def cmd_pull(args: argparse.Namespace) -> int:
         try:
             app = find_app(udid, bundle_id=bundle, pmd3_path=args.pmd3_path)
             if app["installed"]:
-                print(f"[ok] 已找到 App {bundle}")
+                if app["bundle_id"] != bundle:
+                    print(f"[ok] 已找到 App：{app['bundle_id']}（安装后的实际 bundle id，原始为 {bundle}）")
+                else:
+                    print(f"[ok] 已找到 App {bundle}")
+                bundle = app["bundle_id"]
             else:
                 print(f"[warn] 没有在用户 App 列表里明确看到 {bundle}；仍会尝试拉取（列表解析可能漏项）。")
         except Exception as exc:  # noqa: BLE001

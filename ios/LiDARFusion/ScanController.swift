@@ -36,8 +36,21 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var scanName = ""
     @Published var scans: [ScanSummary] = []
     @Published var isSupported = true
+    /// Live (real-time) voxel cloud accumulated while scanning; shown in the mini preview.
+    @Published private(set) var liveVertices: [CloudVertex] = []
+    @Published private(set) var livePointCount = 0
+    @Published private(set) var liveCoveredArea = 0.0
+    /// Set when a scan finishes (or a row is tapped) to present the static 3D viewer.
+    @Published var presentedScan: ScanSummary? = nil
 
     private let writeQueue = DispatchQueue(label: "com.dafeiyu.lidarfusion.write", qos: .userInitiated)
+    private let liveQueue = DispatchQueue(label: "com.dafeiyu.lidarfusion.live", qos: .utility)
+    private var liveVoxels: [Int64: CloudVertex] = [:]
+    private var liveColumns: Set<Int64> = []
+    private var lastLivePublish: TimeInterval = 0
+    private let liveVoxelSize: Float = 0.02
+    private let liveColumnSize: Float = 0.02
+    private let liveMaxPoints = 140_000
     private let ciContext: CIContext = {
         if let device = MTLCreateSystemDefaultDevice() {
             return CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
@@ -167,6 +180,15 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
         frameCount = 0
         photoCount = 0
         elapsedText = "00:00"
+        liveVertices = []
+        livePointCount = 0
+        liveCoveredArea = 0
+        liveQueue.async { [weak self] in
+            guard let self else { return }
+            self.liveVoxels.removeAll()
+            self.liveColumns.removeAll()
+            self.lastLivePublish = 0
+        }
         writeManifest(m, to: dir)
 
         isScanning = true
@@ -200,11 +222,16 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
 
         let finalFrameCount = frameIndex
         let finalPhotoCount = photoIndex
+        let savedId = m.scanId
         writeQueue.async { [weak self] in
             DispatchQueue.main.async {
-                self?.trackingText = "扫描已保存：\(finalFrameCount) 帧深度 / \(finalPhotoCount) 张高清照片"
-                self?.elapsedText = "已保存"
-                self?.reloadScans()
+                guard let self else { return }
+                self.trackingText = "扫描已保存：\(finalFrameCount) 帧深度 / \(finalPhotoCount) 张高清照片"
+                self.elapsedText = "已保存"
+                self.reloadScans()
+                if let saved = self.scans.first(where: { $0.id == savedId }) {
+                    self.presentedScan = saved
+                }
             }
         }
     }
@@ -352,6 +379,15 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
 
         let depthData = depth.data
         let confData = conf?.data
+        if isScanning {
+            liveQueue.async { [weak self] in
+                self?.accumulateLive(
+                    depthData: depthData, confData: confData,
+                    w: depth.w, h: depth.h,
+                    intrinsics: rec.intrinsics, transform: rec.transform, timestamp: rec.timestamp
+                )
+            }
+        }
         let ctx = ciContext
         let quality = 0.92
         writeQueue.async {
@@ -366,6 +402,74 @@ final class ScanController: NSObject, ObservableObject, ARSessionDelegate {
             }
             Self.appendJSONLine(rec, to: dir.appendingPathComponent("frames.jsonl"))
             _ = fm
+        }
+    }
+
+    // MARK: - High resolution photo capture
+
+    // MARK: - Live point cloud preview (throttled real-time accumulation)
+
+    private func accumulateLive(
+        depthData: Data, confData: Data?, w: Int, h: Int,
+        intrinsics: [Double], transform: [Double], timestamp: TimeInterval
+    ) {
+        guard w > 0, h > 0, intrinsics.count >= 4, transform.count >= 16 else { return }
+        var floats = [Float](repeating: 0, count: w * h)
+        let bytes = w * h * 4
+        floats.withUnsafeMutableBytes { dst in
+            depthData.withUnsafeBytes { src in
+                if let d = dst.baseAddress, let s = src.baseAddress {
+                    memcpy(d, s, min(bytes, src.count))
+                }
+            }
+        }
+        var conf: [UInt8]? = nil
+        if let confData, confData.count >= w * h {
+            conf = [UInt8](confData.prefix(w * h))
+        }
+        let fx = Float(intrinsics[0])
+        let fy = Float(intrinsics[1])
+        let cx = Float(intrinsics[2])
+        let cy = Float(intrinsics[3])
+        let c0 = SIMD3<Float>(Float(transform[0]), Float(transform[1]), Float(transform[2]))
+        let c1 = SIMD3<Float>(Float(transform[4]), Float(transform[5]), Float(transform[6]))
+        let c2 = SIMD3<Float>(Float(transform[8]), Float(transform[9]), Float(transform[10]))
+        let origin = SIMD3<Float>(Float(transform[12]), Float(transform[13]), Float(transform[14]))
+        let step = 4
+        var v = 0
+        while v < h {
+            let rowBase = v * w
+            var u = 0
+            while u < w {
+                let i = rowBase + u
+                let depth = floats[i]
+                if depth >= 0.15 && depth <= 3.0 {
+                    var ok = true
+                    if let conf { ok = conf[i] >= 1 }
+                    if ok && liveVoxels.count < liveMaxPoints {
+                        let x = (Float(u) + 0.5 - cx) / fx * depth
+                        let y = (Float(v) + 0.5 - cy) / fy * depth
+                        let p = origin + c0 * x + c1 * y + c2 * (-depth)
+                        let key = CloudVoxel.key(p.x, p.y, p.z, size: liveVoxelSize)
+                        if liveVoxels[key] == nil {
+                            liveVoxels[key] = CloudVertex(position: p, color: CloudColor.liveHeight(p.y))
+                        }
+                        liveColumns.insert(CloudVoxel.columnKey(p.x, p.z, size: liveColumnSize))
+                    }
+                }
+                u += step
+            }
+            v += step
+        }
+        if lastLivePublish != 0 && timestamp - lastLivePublish < 0.4 { return }
+        lastLivePublish = timestamp
+        let snapshot = Array(liveVoxels.values)
+        let area = Double(liveColumns.count) * Double(liveColumnSize) * Double(liveColumnSize)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isScanning else { return }
+            self.liveVertices = snapshot
+            self.livePointCount = snapshot.count
+            self.liveCoveredArea = area
         }
     }
 

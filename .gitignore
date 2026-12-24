@@ -23,3 +23,8 @@ demo_run.log
 
 # built app package
 dist/
+
+# local real-device outputs
+real_out/
+real_out_*.log
+pulled/
